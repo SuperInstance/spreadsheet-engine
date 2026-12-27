@@ -49,8 +49,8 @@ impl MidiCell {
                 // Ternary → three notes: below/root/above
                 let note = match t {
                     -1 => self.base_note.saturating_sub(2), // minor third below
-                    0 => self.base_note,                     // root
-                    1 => self.base_note.saturating_add(4),   // major third above
+                    0 => self.base_note,                    // root
+                    1 => self.base_note.saturating_add(4),  // major third above
                     _ => self.base_note,
                 };
                 let event = [0x90 | self.channel, note.min(127), self.velocity];
@@ -59,11 +59,14 @@ impl MidiCell {
             }
             CellValue::Vector(v) => {
                 // Each element → one note in a chord
-                v.iter().take(6).map(|&n| {
-                    let offset = (n * 12.0).round() as i8;
-                    let note = (self.base_note as i16 + offset as i16).clamp(0, 127) as u8;
-                    [0x90 | self.channel, note, self.velocity]
-                }).collect()
+                v.iter()
+                    .take(6)
+                    .map(|&n| {
+                        let offset = (n * 12.0).round() as i8;
+                        let note = (self.base_note as i16 + offset as i16).clamp(0, 127) as u8;
+                        [0x90 | self.channel, note, self.velocity]
+                    })
+                    .collect()
             }
             _ => vec![],
         };

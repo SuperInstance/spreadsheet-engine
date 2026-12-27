@@ -117,12 +117,16 @@ impl A2ABus {
     /// message to every other known cell.
     pub fn announce(&mut self, from: CellId, capabilities: Vec<String>, tick: u64) {
         self.registry.insert(from, capabilities.clone());
-        let targets: Vec<CellId> = self.registry.keys().copied()
+        let targets: Vec<CellId> = self
+            .registry
+            .keys()
+            .copied()
             .filter(|id| *id != from)
             .collect();
         for to in targets {
             self.send(A2AMessage {
-                from, to,
+                from,
+                to,
                 kind: A2AMessageKind::Announce,
                 payload: CellValue::Text(format!("caps:{}", capabilities.join(","))),
                 tick,
@@ -144,7 +148,8 @@ impl A2ABus {
 
     /// Find cells with a specific capability.
     pub fn find_by_capability(&self, cap: &str) -> Vec<CellId> {
-        self.registry.iter()
+        self.registry
+            .iter()
             .filter(|(_, caps)| caps.iter().any(|c| c == cap))
             .map(|(&id, _)| id)
             .collect()
@@ -227,7 +232,13 @@ mod tests {
         let mut bus = A2ABus::new();
         let a = CellId::new(0, 0);
         let b = CellId::new(0, 1);
-        bus.send(A2AMessage { from: a, to: b, kind: A2AMessageKind::Query, payload: CellValue::Empty, tick: 0 });
+        bus.send(A2AMessage {
+            from: a,
+            to: b,
+            kind: A2AMessageKind::Query,
+            payload: CellValue::Empty,
+            tick: 0,
+        });
         assert_eq!(bus.pending(&b), 1);
         let msgs = bus.drain(&b);
         assert_eq!(msgs.len(), 1);
@@ -274,8 +285,20 @@ mod tests {
         let mut bus = A2ABus::new();
         let a = CellId::new(0, 0);
         let b = CellId::new(0, 1);
-        bus.send(A2AMessage { from: a, to: b, kind: A2AMessageKind::Query, payload: CellValue::Empty, tick: 0 });
-        bus.send(A2AMessage { from: b, to: a, kind: A2AMessageKind::Update, payload: CellValue::Number(42.0), tick: 0 });
+        bus.send(A2AMessage {
+            from: a,
+            to: b,
+            kind: A2AMessageKind::Query,
+            payload: CellValue::Empty,
+            tick: 0,
+        });
+        bus.send(A2AMessage {
+            from: b,
+            to: a,
+            kind: A2AMessageKind::Update,
+            payload: CellValue::Number(42.0),
+            tick: 0,
+        });
         assert_eq!(bus.total_queued(), 2);
     }
 }

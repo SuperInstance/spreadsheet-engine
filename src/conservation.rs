@@ -3,8 +3,9 @@
 //! Tracks γ + η = budget across all agent cells, computing fleet-wide
 //! health and detecting violations before they cascade.
 
+#[cfg(test)]
+use crate::cell::AgentCell;
 use crate::cell::{Cell, CellId};
-#[cfg(test)] use crate::cell::AgentCell;
 use crate::grid::Grid;
 
 /// Grid-wide conservation monitor.
@@ -20,7 +21,11 @@ pub struct ConservationMonitor {
 
 impl ConservationMonitor {
     pub fn new(total_budget: f64, tolerance: f64) -> Self {
-        Self { total_budget, tolerance, history: Vec::new() }
+        Self {
+            total_budget,
+            tolerance,
+            history: Vec::new(),
+        }
     }
 
     /// Compute fleet-wide conservation health (0.0–1.0).
@@ -62,16 +67,28 @@ impl ConservationMonitor {
 
     /// Total γ across all agents.
     pub fn total_gamma(&self, grid: &Grid) -> f64 {
-        grid.cells().filter_map(|(_, c)| {
-            if let Cell::Agent(a) = c { Some(a.gamma) } else { None }
-        }).sum()
+        grid.cells()
+            .filter_map(|(_, c)| {
+                if let Cell::Agent(a) = c {
+                    Some(a.gamma)
+                } else {
+                    None
+                }
+            })
+            .sum()
     }
 
     /// Total η across all agents.
     pub fn total_eta(&self, grid: &Grid) -> f64 {
-        grid.cells().filter_map(|(_, c)| {
-            if let Cell::Agent(a) = c { Some(a.eta) } else { None }
-        }).sum()
+        grid.cells()
+            .filter_map(|(_, c)| {
+                if let Cell::Agent(a) = c {
+                    Some(a.eta)
+                } else {
+                    None
+                }
+            })
+            .sum()
     }
 
     /// Whether the entire grid is conserving.
@@ -88,9 +105,13 @@ impl ConservationMonitor {
         let first = recent.first().map(|(_, h)| *h).unwrap_or(1.0);
         let last = recent.last().map(|(_, h)| *h).unwrap_or(1.0);
         let diff = last - first;
-        if diff > 0.05 { ConservationTrend::Improving }
-        else if diff < -0.05 { ConservationTrend::Degrading }
-        else { ConservationTrend::Stable }
+        if diff > 0.05 {
+            ConservationTrend::Improving
+        } else if diff < -0.05 {
+            ConservationTrend::Degrading
+        } else {
+            ConservationTrend::Stable
+        }
     }
 }
 

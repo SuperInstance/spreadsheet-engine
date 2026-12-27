@@ -3,10 +3,11 @@
 //! The engine ticks at a configurable rate, evaluating cells in dependency
 //! order, routing A2A messages, and monitoring conservation constraints.
 
+#[cfg(test)]
+use crate::cell::Cell;
+use crate::cell::EvalContext;
 use std::collections::HashMap;
 use std::time::Duration;
-use crate::cell::EvalContext;
-#[cfg(test)] use crate::cell::Cell;
 
 use crate::a2a::A2ABus;
 use crate::cell::{CellId, CellValue};
@@ -55,7 +56,9 @@ impl Engine {
         self.tick += 1;
 
         // Get evaluation order (topological sort)
-        let order = self.grid.eval_order()
+        let order = self
+            .grid
+            .eval_order()
             .ok_or_else(|| crate::error::Error::CycleDetected("grid".into()))?;
 
         // Evaluate each cell
@@ -63,10 +66,15 @@ impl Engine {
             let result = {
                 // Gather dependency values
                 let dep_set = self.grid.dependencies_for(&id);
-                let deps: HashMap<CellId, CellValue> = dep_set.iter()
+                let deps: HashMap<CellId, CellValue> = dep_set
+                    .iter()
                     .map(|dep| {
-                        (*dep, self.values.get(dep).cloned().unwrap_or(CellValue::Empty))
-                    }).collect();
+                        (
+                            *dep,
+                            self.values.get(dep).cloned().unwrap_or(CellValue::Empty),
+                        )
+                    })
+                    .collect();
 
                 let ctx = EvalContext {
                     dependencies: deps,
@@ -122,15 +130,14 @@ impl Engine {
 // Internal module to keep evaluate_cell private
 mod engine_internal {
     use crate::cell::*;
-    
 
     pub fn evaluate_cell(cell: Cell, ctx: &EvalContext) -> CellResult {
         match cell {
             Cell::Value(v) => CellResult::ok(v.value),
             Cell::Agent(a) => {
                 // Agent evaluation: compute fitness from capabilities
-                let score: f64 = a.capabilities.values().sum::<f64>()
-                    / a.capabilities.len().max(1) as f64;
+                let score: f64 =
+                    a.capabilities.values().sum::<f64>() / a.capabilities.len().max(1) as f64;
                 CellResult::ok(CellValue::Number(score))
             }
             Cell::Training(mut t) => {
@@ -141,17 +148,22 @@ mod engine_internal {
                 let val = s.step();
                 CellResult::ok(val)
             }
-            Cell::A2A(a) => {
-                CellResult::ok(a.last_value)
-            }
+            Cell::A2A(a) => CellResult::ok(a.last_value),
             Cell::Midi(mut m) => {
                 // MIDI cells sonify their first dependency
-                let dep_val = ctx.dependencies.values().next().cloned().unwrap_or(CellValue::Number(0.0));
+                let dep_val = ctx
+                    .dependencies
+                    .values()
+                    .next()
+                    .cloned()
+                    .unwrap_or(CellValue::Number(0.0));
                 m.sonify(&dep_val);
                 CellResult::ok(CellValue::Text(format!("MIDI ch{}", m.channel)))
             }
             Cell::Formula(mut f) => {
-                let input_values: Vec<CellValue> = f.inputs.iter()
+                let input_values: Vec<CellValue> = f
+                    .inputs
+                    .iter()
                     .filter_map(|id| ctx.dependencies.get(id).cloned())
                     .collect();
                 let result = f.evaluate(&input_values);
@@ -172,7 +184,10 @@ mod tests {
         grid.insert(CellId::new(0, 0), Cell::Value(ValueCell::from(42)));
         let mut engine = Engine::new(grid);
         engine.tick().unwrap();
-        assert_eq!(engine.value(&CellId::new(0, 0)), Some(&CellValue::Number(42.0)));
+        assert_eq!(
+            engine.value(&CellId::new(0, 0)),
+            Some(&CellValue::Number(42.0))
+        );
     }
 
     #[test]
@@ -223,7 +238,10 @@ mod tests {
     #[test]
     fn test_engine_training_cell() {
         let mut grid = Grid::new();
-        grid.insert(CellId::new(0, 0), Cell::Training(crate::training::TrainingCell::new("model-x", 50)));
+        grid.insert(
+            CellId::new(0, 0),
+            Cell::Training(crate::training::TrainingCell::new("model-x", 50)),
+        );
         let mut engine = Engine::new(grid);
         engine.tick().unwrap();
         let val = engine.value(&CellId::new(0, 0));
@@ -249,10 +267,7 @@ mod tests {
         let c = CellId::new(0, 2);
         grid.insert(a, Cell::Value(ValueCell::from(3)));
         grid.insert(b, Cell::Value(ValueCell::from(4)));
-        let formula = crate::formula::FormulaCell::new(
-            crate::formula::FormulaOp::Sum,
-            vec![a, b],
-        );
+        let formula = crate::formula::FormulaCell::new(crate::formula::FormulaOp::Sum, vec![a, b]);
         grid.insert(c, Cell::Formula(formula));
         grid.add_dependency(c, a);
         grid.add_dependency(c, b);
@@ -260,6 +275,10 @@ mod tests {
         engine.tick().unwrap();
         // Formula should evaluate to 3 + 4 = 7
         let val = engine.value(&c);
-        assert!(matches!(val, Some(CellValue::Number(n)) if (*n - 7.0).abs() < 0.01), "Expected 7.0, got {:?}", val);
+        assert!(
+            matches!(val, Some(CellValue::Number(n)) if (*n - 7.0).abs() < 0.01),
+            "Expected 7.0, got {:?}",
+            val
+        );
     }
 }

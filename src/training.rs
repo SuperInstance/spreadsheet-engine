@@ -19,7 +19,13 @@ pub struct TrainingState {
 
 impl Default for TrainingState {
     fn default() -> Self {
-        Self { current_epoch: 0, total_epochs: 100, loss: f64::MAX, best_loss: f64::MAX, learning_rate: 0.001 }
+        Self {
+            current_epoch: 0,
+            total_epochs: 100,
+            loss: f64::MAX,
+            best_loss: f64::MAX,
+            learning_rate: 0.001,
+        }
     }
 }
 
@@ -40,7 +46,10 @@ impl TrainingCell {
         Self {
             model_name: model.into(),
             state: CellState::Idle,
-            training: TrainingState { total_epochs: epochs, ..Default::default() },
+            training: TrainingState {
+                total_epochs: epochs,
+                ..Default::default()
+            },
             data_sources: vec![],
             checkpoint_every: 10,
         }
@@ -69,7 +78,9 @@ impl TrainingCell {
 
     /// Current progress as a fraction (0.0–1.0).
     pub fn progress(&self) -> f64 {
-        if self.training.total_epochs == 0 { return 0.0; }
+        if self.training.total_epochs == 0 {
+            return 0.0;
+        }
         self.training.current_epoch as f64 / self.training.total_epochs as f64
     }
 

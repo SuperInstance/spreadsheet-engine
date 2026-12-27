@@ -38,10 +38,7 @@ pub mod simulation;
 pub mod training;
 
 pub use a2a::{A2ABus, A2ACell, A2AMessage, A2AMessageKind};
-pub use cell::{
-    Cell, CellId, CellResult, CellState, CellValue, EvalContext,
-    AgentCell, ValueCell,
-};
+pub use cell::{AgentCell, Cell, CellId, CellResult, CellState, CellValue, EvalContext, ValueCell};
 pub use conservation::{ConservationMonitor, ConservationTrend};
 pub use engine::Engine;
 pub use error::{Error, Result};

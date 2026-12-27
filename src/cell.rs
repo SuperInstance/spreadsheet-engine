@@ -79,23 +79,33 @@ impl CellValue {
 }
 
 impl From<i64> for CellValue {
-    fn from(n: i64) -> Self { CellValue::Number(n as f64) }
+    fn from(n: i64) -> Self {
+        CellValue::Number(n as f64)
+    }
 }
 
 impl From<f64> for CellValue {
-    fn from(n: f64) -> Self { CellValue::Number(n) }
+    fn from(n: f64) -> Self {
+        CellValue::Number(n)
+    }
 }
 
 impl From<bool> for CellValue {
-    fn from(b: bool) -> Self { CellValue::Bool(b) }
+    fn from(b: bool) -> Self {
+        CellValue::Bool(b)
+    }
 }
 
 impl From<String> for CellValue {
-    fn from(s: String) -> Self { CellValue::Text(s) }
+    fn from(s: String) -> Self {
+        CellValue::Text(s)
+    }
 }
 
 impl From<&str> for CellValue {
-    fn from(s: &str) -> Self { CellValue::Text(s.into()) }
+    fn from(s: &str) -> Self {
+        CellValue::Text(s.into())
+    }
 }
 
 impl fmt::Display for CellValue {
@@ -105,7 +115,14 @@ impl fmt::Display for CellValue {
             CellValue::Text(s) => write!(f, "{}", s),
             CellValue::Bool(b) => write!(f, "{}", b),
             CellValue::Ternary(t) => write!(f, "{:+}", t),
-            CellValue::Vector(v) => write!(f, "[{}]", v.iter().map(|x| format!("{:.2}", x)).collect::<Vec<_>>().join(",")),
+            CellValue::Vector(v) => write!(
+                f,
+                "[{}]",
+                v.iter()
+                    .map(|x| format!("{:.2}", x))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             CellValue::Empty => write!(f, "∅"),
             CellValue::Error(e) => write!(f, "ERR: {}", e),
         }
@@ -126,11 +143,19 @@ pub struct CellResult {
 
 impl CellResult {
     pub fn ok(value: CellValue) -> Self {
-        Self { value, eval_time: Duration::ZERO, conservation_ok: true }
+        Self {
+            value,
+            eval_time: Duration::ZERO,
+            conservation_ok: true,
+        }
     }
 
     pub fn err(msg: impl Into<String>) -> Self {
-        Self { value: CellValue::Error(msg.into()), eval_time: Duration::ZERO, conservation_ok: false }
+        Self {
+            value: CellValue::Error(msg.into()),
+            eval_time: Duration::ZERO,
+            conservation_ok: false,
+        }
     }
 
     pub fn with_time(mut self, d: Duration) -> Self {
@@ -185,20 +210,32 @@ impl ValueCell {
     }
 
     pub fn number(n: f64) -> Self {
-        Self { value: CellValue::Number(n) }
+        Self {
+            value: CellValue::Number(n),
+        }
     }
 
     pub fn text(s: impl Into<String>) -> Self {
-        Self { value: CellValue::Text(s.into()) }
+        Self {
+            value: CellValue::Text(s.into()),
+        }
     }
 }
 
 impl From<i64> for ValueCell {
-    fn from(n: i64) -> Self { Self { value: CellValue::Number(n as f64) } }
+    fn from(n: i64) -> Self {
+        Self {
+            value: CellValue::Number(n as f64),
+        }
+    }
 }
 
 impl From<f64> for ValueCell {
-    fn from(n: f64) -> Self { Self { value: CellValue::Number(n) } }
+    fn from(n: f64) -> Self {
+        Self {
+            value: CellValue::Number(n),
+        }
+    }
 }
 
 /// An AI agent cell with capabilities.

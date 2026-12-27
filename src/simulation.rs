@@ -3,7 +3,6 @@
 //! A simulation cell advances in discrete ticks. Multiple simulation cells
 //! can be synchronized to the same pulse for coordinated fleet simulation.
 
-
 use serde::{Deserialize, Serialize};
 
 use crate::cell::{CellId, CellState, CellValue};
@@ -87,7 +86,9 @@ impl SimulationCell {
 
     /// Progress fraction.
     pub fn progress(&self) -> f64 {
-        if self.sim.max_ticks == 0 { return 0.0; }
+        if self.sim.max_ticks == 0 {
+            return 0.0;
+        }
         self.sim.tick as f64 / self.sim.max_ticks as f64
     }
 

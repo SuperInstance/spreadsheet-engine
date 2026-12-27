@@ -3,13 +3,13 @@
 //! Run with: cargo run --example advanced
 
 use spreadsheet_engine::{
-    Grid, Engine, Cell,
-    cell::{CellId, ValueCell, AgentCell, CellValue},
-    formula::{FormulaCell, FormulaOp},
-    training::TrainingCell,
-    simulation::SimulationCell,
     a2a::{A2ABus, A2AMessage, A2AMessageKind},
+    cell::{AgentCell, CellId, CellValue, ValueCell},
     conservation::ConservationMonitor,
+    formula::{FormulaCell, FormulaOp},
+    simulation::SimulationCell,
+    training::TrainingCell,
+    Cell, Engine, Grid,
 };
 
 fn main() {
@@ -52,7 +52,10 @@ fn main() {
     for _ in 0..10 {
         training.step();
     }
-    println!("   Epoch: {}/{}", training.training.current_epoch, training.training.total_epochs);
+    println!(
+        "   Epoch: {}/{}",
+        training.training.current_epoch, training.training.total_epochs
+    );
     println!("   Loss: {:.4}", training.training.loss);
     println!("   Best loss: {:.4}", training.training.best_loss);
     println!("   Progress: {:.0}%", training.progress() * 100.0);
@@ -73,7 +76,8 @@ fn main() {
 
     // Send a direct message
     bus.send(A2AMessage {
-        from: agent_a, to: agent_b,
+        from: agent_a,
+        to: agent_b,
         kind: A2AMessageKind::Train,
         payload: CellValue::Text("start training".into()),
         tick: 1,
@@ -83,8 +87,7 @@ fn main() {
 
     // ── Simulation cell ──
     println!("\n4. Simulation Cell");
-    let mut sim = SimulationCell::new("fluid-sim", 3)
-        .with_state(vec![1.0, 0.5, -0.5]);
+    let mut sim = SimulationCell::new("fluid-sim", 3).with_state(vec![1.0, 0.5, -0.5]);
     sim.sim.max_ticks = 50;
     for _ in 0..10 {
         sim.step();

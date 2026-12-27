@@ -3,8 +3,8 @@
 //! Run with: cargo run --example basic
 
 use spreadsheet_engine::{
-    Grid, Engine, Cell,
     cell::{CellId, ValueCell},
+    Cell, Engine, Grid,
 };
 
 fn main() {

@@ -38,7 +38,11 @@ impl Grid {
 
     /// Create a grid with a specific conservation budget.
     pub fn with_budget(total_budget: f64, tolerance: f64) -> Self {
-        Self { total_budget, tolerance, ..Self::new() }
+        Self {
+            total_budget,
+            tolerance,
+            ..Self::new()
+        }
     }
 
     /// Insert or replace a cell.
@@ -89,15 +93,16 @@ impl Grid {
 
     /// Get cells that depend on the given cell.
     pub fn dependents_of(&self, id: &CellId) -> Vec<CellId> {
-        self.dependents.get(id).map(|s| s.iter().copied().collect()).unwrap_or_default()
+        self.dependents
+            .get(id)
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Topological sort of all cells respecting dependencies.
     /// Returns `None` if a cycle is detected.
     pub fn eval_order(&self) -> Option<Vec<CellId>> {
-        let mut in_degree: HashMap<CellId, usize> = self.cells.keys()
-            .map(|id| (*id, 0))
-            .collect();
+        let mut in_degree: HashMap<CellId, usize> = self.cells.keys().map(|id| (*id, 0)).collect();
 
         for (cell_id, deps) in &self.dependencies {
             for dep in deps {
@@ -110,7 +115,8 @@ impl Grid {
         }
 
         // Kahn's algorithm
-        let mut queue: VecDeque<CellId> = in_degree.iter()
+        let mut queue: VecDeque<CellId> = in_degree
+            .iter()
             .filter(|(_, &deg)| deg == 0)
             .map(|(&id, _)| id)
             .collect();
@@ -265,7 +271,10 @@ mod tests {
         let mut grid = Grid::new();
         grid.insert(CellId::new(0, 0), Cell::Value(ValueCell::from(1)));
         grid.insert(CellId::new(0, 1), Cell::Value(ValueCell::from(2)));
-        grid.insert(CellId::new(1, 0), Cell::Agent(crate::cell::AgentCell::new("a", 1.0)));
+        grid.insert(
+            CellId::new(1, 0),
+            Cell::Agent(crate::cell::AgentCell::new("a", 1.0)),
+        );
         let counts = grid.type_counts();
         assert_eq!(counts["Value"], 2);
         assert_eq!(counts["Agent"], 1);
@@ -282,7 +291,7 @@ mod tests {
         grid.insert(c, Cell::Value(ValueCell::from(3)));
         grid.add_dependency(b, a); // b depends on a
         grid.add_dependency(c, b); // c depends on b
-        // Adding a→c (a depends on c) would create cycle: a→c→b→a
+                                   // Adding a→c (a depends on c) would create cycle: a→c→b→a
         assert!(grid.would_create_cycle(a, c));
         // Adding c→d is fine
         assert!(!grid.would_create_cycle(c, CellId::new(99, 99)));
