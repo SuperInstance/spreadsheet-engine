@@ -71,3 +71,22 @@ fn a_grid_saves_and_loads() {
     let back: Grid = serde_json::from_str(&text).unwrap();
     assert_eq!(back.len(), 1);
 }
+
+#[test]
+fn the_cycle_check_sees_formula_inputs() {
+    let mut grid = Grid::new();
+    let sum = FormulaCell::new(FormulaOp::Sum, vec![id(1)]);
+    grid.insert(id(0), Cell::Formula(sum));
+    grid.insert(id(1), Cell::Value(ValueCell::from(1)));
+    // 1 reading 0 would close the loop, as `tick` would find.
+    assert!(grid.would_create_cycle(id(1), id(0)));
+    assert!(!grid.would_create_cycle(id(0), id(1)));
+}
+
+#[test]
+fn a_fresh_training_cell_loads_again() {
+    let mut grid = Grid::new();
+    grid.insert(id(0), Cell::Training(TrainingCell::new("m", 3)));
+    let text = serde_json::to_string(&grid).unwrap();
+    assert!(serde_json::from_str::<Grid>(&text).is_ok());
+}

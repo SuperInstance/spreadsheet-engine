@@ -189,11 +189,7 @@ impl Grid {
                 return true;
             }
             if visited.insert(current) {
-                if let Some(deps) = self.dependencies.get(&current) {
-                    for dep in deps {
-                        stack.push(*dep);
-                    }
-                }
+                stack.extend(self.inputs_of(&current));
             }
         }
         false

@@ -4,6 +4,7 @@ All notable changes will be documented here.
 ## [0.2.0]
 ### Fixed
 - Training and simulation cells never advanced: each tick ran a copy.
+- `would_create_cycle` did not see formula inputs.
 - A dependency on a missing cell was reported as a cycle.
 - Formula inputs that were not also declared as dependencies were silently skipped.
 - A `Grid` could not be written as JSON.
