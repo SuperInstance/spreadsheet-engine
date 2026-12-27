@@ -38,7 +38,8 @@ impl SimulationCell {
             sim: SimulationState {
                 tick: 0,
                 max_ticks: 1000,
-                state_vector: vec![0.0; dimensions],
+                // At most a million components.
+                state_vector: vec![0.0; dimensions.min(1_000_000)],
                 converged: false,
             },
             tick_interval: 1,
@@ -58,6 +59,12 @@ impl SimulationCell {
             self.state = CellState::Ready;
             return CellValue::Vector(self.sim.state_vector.clone());
         }
+        if self.sim.state_vector.is_empty() || self.sim.state_vector.iter().any(|x| !x.is_finite())
+        {
+            self.state = CellState::Error;
+            return CellValue::Error("simulation state is empty or not finite".into());
+        }
+
         self.sim.tick += 1;
 
         // Simple damped oscillation: x' = -0.1*x + noise
@@ -128,7 +135,7 @@ mod tests {
         s.sim.max_ticks = 2;
         s.step();
         s.step();
-        let result = s.step();
+        let _result = s.step();
         assert!(s.is_done());
     }
 

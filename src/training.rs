@@ -108,7 +108,7 @@ mod tests {
         let mut t = TrainingCell::new("test-model", 2);
         t.step();
         t.step();
-        let result = t.step();
+        let _result = t.step();
         assert!(t.is_done());
         assert_eq!(t.state, CellState::Ready);
     }

@@ -36,8 +36,12 @@ impl MidiCell {
     /// Generate a MIDI note-on event from a cell value.
     /// Numbers map to pitch offset, vectors map to chords.
     pub fn sonify(&mut self, value: &CellValue) -> Vec<[u8; 3]> {
+        // The fields are public, so keep the bytes inside the MIDI ranges.
+        self.channel = self.channel.min(15);
+        self.base_note = self.base_note.min(127);
+        self.velocity = self.velocity.min(127);
         let events = match value {
-            CellValue::Number(n) => {
+            CellValue::Number(n) if n.is_finite() => {
                 // Map number to pitch offset from base_note
                 let offset = (*n as i16).clamp(-12, 12) as i8;
                 let note = (self.base_note as i16 + offset as i16).clamp(0, 127) as u8;
@@ -48,7 +52,7 @@ impl MidiCell {
             CellValue::Ternary(t) => {
                 // Ternary → three notes: below/root/above
                 let note = match t {
-                    -1 => self.base_note.saturating_sub(2), // minor third below
+                    -1 => self.base_note.saturating_sub(2), // two semitones below
                     0 => self.base_note,                    // root
                     1 => self.base_note.saturating_add(4),  // major third above
                     _ => self.base_note,

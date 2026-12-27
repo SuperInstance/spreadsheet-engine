@@ -1,18 +1,20 @@
 # spreadsheet-engine
 
-**An AI spreadsheet where every cell can be an agent, a training job, a simulation, an A2A endpoint, or a MIDI generator — and conservation laws keep the whole thing honest.**
+**An AI spreadsheet where every cell can be an agent, a training job, a simulation, an A2A endpoint, or a MIDI generator — and a conservation check reports agents that do not add up.**
+
+No cell calls a model: training, simulation and agent cells are small placeholders that show where real work would plug in.
 
 ## The Problem
 
-Spreadsheets are the most successful programming model ever invented. But they're stuck in 1979: cells hold numbers and text, formulas are simple arithmetic, and there's no concept of *computation as a living process*. Meanwhile, AI agents train models, run simulations, talk to each other — but they live in ad-hoc scripts and notebooks, not in a unified grid where dependencies are explicit and conservation is enforced.
+Spreadsheets are the most successful programming model ever invented. But they're stuck in 1979: cells hold numbers and text, formulas are simple arithmetic, and there's no concept of *computation as a living process*. Meanwhile, AI agents train models, run simulations, talk to each other — but they live in ad-hoc scripts and notebooks, not in a unified grid where dependencies are explicit and conservation is checked.
 
 This crate asks: **what if every cell in a spreadsheet was a first-class computational agent with its own budget, lifecycle, and communication protocol?**
 
 ## The Key Insight
 
-The spreadsheet grid is a **dependency graph with a conservation law**. Each agent cell has a compute budget governed by γ (compute spend) + η (memory usage) = budget. This is not arbitrary — it's the same insight from Noether's theorem: if your system has a symmetry (budget invariance), there's a conserved quantity. The `ConservationMonitor` tracks this across the entire fleet, computing a health score that tells you if your living spreadsheet is thermodynamically sound.
+The spreadsheet grid is a **dependency graph with a conservation law**. Each agent cell has a compute budget governed by γ (compute spend) + η (memory usage) = budget. This is not arbitrary — it's the same insight from Noether's theorem: if your system has a symmetry (budget invariance), there's a conserved quantity. The `ConservationMonitor` tracks this across the entire fleet, computing a health score that tells you how far the fleet is from its budget.
 
-When γ + η ≠ budget, that's not just a bug — it's a *conservation violation*. The grid detects it, tracks trends (improving/degrading), and identifies which specific cells are leaking.
+When γ + η ≠ budget, that's not just a bug — it's a *conservation violation*. The monitor reports it, tracks trends (improving/degrading), and identifies which specific cells are leaking.
 
 ## Architecture
 
@@ -65,7 +67,7 @@ When γ + η ≠ budget, that's not just a bug — it's a *conservation violatio
 |--------|-------------|
 | `cell` | 7 cell types, cell values, evaluation context, lifecycle states |
 | `grid` | Sparse grid with dependency tracking and topological sort |
-| `engine` | Tick loop that evaluates cells in dependency order |
+| `engine` | Tick loop that evaluates cells in dependency order (it does not route the A2A bus) |
 | `formula` | Standard + evolutionary formulas (EVOLVE, SPECIES, PARETO, ENTROPY, CONSERVE) |
 | `training` | ML training jobs as cells with epoch tracking |
 | `simulation` | Simulations as cells with state vectors and tick counters |
@@ -120,7 +122,7 @@ engine.run_ticks(10).unwrap();
 // Check values
 println!("A1 = {:?}", engine.value(&a1));  // Number(42.0)
 println!("C1 = {:?}", engine.value(&c1));  // Sum of A1 + B1's agent score
-println!("Grid health: {:.1}%", engine.health() * 100.0);
+println!("Grid health: {:.1}%", engine.health().unwrap_or(0.0) * 100.0);
 ```
 
 ## Evolutionary Formulas
@@ -142,7 +144,7 @@ let evolve = FormulaCell::new(
 );
 ```
 
-The `EVOLVE` operation treats input values as a seed population, applies random mutations, selects the fittest (highest total energy), and breeds the next generation. It returns the fittest individual as a `CellValue::Vector`.
+The `EVOLVE` operation treats input values as a seed population, applies random mutations, selects the fittest (highest total energy), and breeds the next generation. It returns the fittest individual as a `CellValue::Vector`. Bad settings, empty input, errors among the inputs and division by zero give `CellValue::Error`.
 
 ### ENTROPY — Diversity Measurement
 ```rust
@@ -156,7 +158,7 @@ Computes Shannon entropy H = −Σ pᵢ log₂(pᵢ) of the input range. All ide
 let species = FormulaCell::new(FormulaOp::Species { k: 3 }, vec![a1, b1, c1]);
 ```
 
-Divides the input range into k equal bins and counts how many bins are occupied. This is a simplified k-means that reveals the "species" in your data.
+Divides the input range into k equal bins and counts how many bins are occupied. A rough count of the "species" in your data, not a clustering algorithm.
 
 ### PARETO — Multi-Objective Optimization
 ```rust
@@ -269,23 +271,10 @@ println!("Progress: {:.0}%", sim.progress() * 100.0);
 ## Performance
 
 - **Grid operations**: O(1) cell lookup via HashMap
-- **Dependency resolution**: O(V + E) topological sort (Kahn's algorithm)
-- **Cycle detection**: O(V + E) DFS during dependency addition
-- **Conservation check**: O(N) where N = number of agent cells
-- **Formula evaluation**: O(n) for standard ops, O(g × p × n) for EVOLVE where g = generations, p = population size
-
-The engine is designed for real-time use — a tick should complete in microseconds for typical grids.
-
-## SuperInstance Ecosystem
-
-`spreadsheet-engine` is the flagship crate of the SuperInstance project. It integrates with:
-
-| Crate | Integration |
-|-------|------------|
-| `noether-guard` | Conservation law checking via Noether's theorem |
-| `groovemesh-plr` | PLR voice-leading for MIDI cells |
-| `lotka-beats` | Lotka-Volterra dynamics for simulation cells |
-| `tropical-synth` | Tropical geometry for sound design in MIDI cells |
+- **Dependency resolution**: topological sort (Kahn's algorithm)
+- **Cycle detection**: at each tick; `would_create_cycle` checks one edge before you add it
+- **Conservation check**: O(N) in the number of cells
+- **Formula evaluation**: O(n) for most ops, O(n²) for PARETO, O(g × p × n) for EVOLVE (capped at 10 million)
 
 ## API Overview
 
@@ -296,7 +285,7 @@ The engine is designed for real-time use — a tick should complete in microseco
 - `Cell` — Enum of 7 cell types
 - `CellId` — (row, col) address with Excel-style labels
 - `CellValue` — Number, Text, Bool, Ternary, Vector, Empty, Error
-- `CellResult` — Evaluation result with timing and conservation status
+- `CellResult` — Evaluation result with timing and an error flag
 
 ### Cell Types
 
@@ -320,7 +309,7 @@ The engine is designed for real-time use — a tick should complete in microseco
 |---------|-------------------|------------------------|-----------------|
 | Cell types | 7 (value, agent, training, sim, A2A, MIDI, formula) | 1 (value) | N/A |
 | Dependencies | Explicit DAG with cycle detection | Implicit reference chains | N/A |
-| Conservation | γ + η = budget enforcement | None | Resource limits |
+| Conservation | γ + η = budget check | None | Resource limits |
 | Evolutionary ops | EVOLVE, SPECIES, PARETO, ENTROPY, CONSERVE | SUM, AVERAGE, VLOOKUP | N/A |
 | Inter-cell comm | A2A bus with capability discovery | N/A | Message passing |
 | Music | MIDI cells, sonification | N/A | N/A |

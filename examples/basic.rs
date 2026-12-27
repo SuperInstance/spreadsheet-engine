@@ -25,6 +25,9 @@ fn main() {
     // Read values back
     println!("A1 ({}) = {:?}", a1, engine.value(&a1));
     println!("B1 ({}) = {:?}", b1, engine.value(&b1));
-    println!("Grid health: {:.1}%", engine.health() * 100.0);
+    println!(
+        "Grid health: {:.1}%",
+        engine.health().unwrap_or(0.0) * 100.0
+    );
     println!("Cells: {}", engine.cell_count());
 }

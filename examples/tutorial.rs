@@ -63,7 +63,7 @@ fn main() {
 
     // Step 7: Check conservation health
     println!("\nStep 7: Conservation health");
-    println!("  Health: {:.1}%", engine.health() * 100.0);
+    println!("  Health: {:.1}%", engine.health().unwrap_or(0.0) * 100.0);
 
     // Step 8: Check evaluation order
     println!("\nStep 8: Evaluation order");

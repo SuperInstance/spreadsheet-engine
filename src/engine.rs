@@ -1,7 +1,8 @@
 //! Engine — the evaluation loop that drives the living spreadsheet.
 //!
 //! The engine ticks at a configurable rate, evaluating cells in dependency
-//! order, routing A2A messages, and monitoring conservation constraints.
+//! order and recording conservation health. It does not route A2A messages
+//! (call [`A2ABus`] yourself) and does not sleep: `tick_rate` is for the caller.
 
 #[cfg(test)]
 use crate::cell::Cell;
@@ -51,45 +52,35 @@ impl Engine {
         self
     }
 
-    /// Execute one tick: evaluate all cells in dependency order.
+    /// Execute one tick: evaluate every cell, inputs first. Training,
+    /// simulation and formula cells keep their new state in the grid.
     pub fn tick(&mut self) -> crate::error::Result<()> {
-        self.tick += 1;
-
-        // Get evaluation order (topological sort)
         let order = self
             .grid
             .eval_order()
             .ok_or_else(|| crate::error::Error::CycleDetected("grid".into()))?;
+        self.tick += 1;
+        self.values.retain(|id, _| self.grid.get(id).is_some());
 
-        // Evaluate each cell
         for id in order {
-            let result = {
-                // Gather dependency values
-                let dep_set = self.grid.dependencies_for(&id);
-                let deps: HashMap<CellId, CellValue> = dep_set
-                    .iter()
-                    .map(|dep| {
-                        (
-                            *dep,
-                            self.values.get(dep).cloned().unwrap_or(CellValue::Empty),
-                        )
-                    })
-                    .collect();
-
-                let ctx = EvalContext {
-                    dependencies: deps,
-                    tick: self.tick,
-                    total_budget: self.grid.total_budget,
-                };
-
-                if let Some(cell) = self.grid.get(&id).cloned() {
-                    engine_internal::evaluate_cell(cell, &ctx)
-                } else {
-                    continue;
-                }
+            let inputs: Vec<(CellId, CellValue)> = self
+                .grid
+                .inputs_of(&id)
+                .into_iter()
+                .filter_map(|input| {
+                    self.grid.get(&input)?;
+                    Some((input, self.values.get(&input)?.clone()))
+                })
+                .collect();
+            let ctx = EvalContext {
+                dependencies: inputs.iter().cloned().collect(),
+                tick: self.tick,
+                total_budget: self.grid.total_budget,
             };
-
-            self.values.insert(id, result.value);
+            if let Some(cell) = self.grid.get_mut(&id) {
+                let value = engine_internal::evaluate_cell(cell, &ctx, &inputs).value;
+                self.values.insert(id, value);
+            }
         }
 
         // Record conservation
@@ -116,8 +107,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Current grid health (0.0–1.0).
-    pub fn health(&self) -> f64 {
+    /// Current grid health (0.0 to 1.0); `None` with no agent cells.
+    pub fn health(&self) -> Option<f64> {
         self.conservation.health(&self.grid)
     }
 
@@ -131,43 +122,50 @@ impl Engine {
 mod engine_internal {
     use crate::cell::*;
 
-    pub fn evaluate_cell(cell: Cell, ctx: &EvalContext) -> CellResult {
+    pub fn evaluate_cell(
+        cell: &mut Cell,
+        ctx: &EvalContext,
+        inputs: &[(CellId, CellValue)],
+    ) -> CellResult {
         match cell {
-            Cell::Value(v) => CellResult::ok(v.value),
+            Cell::Value(v) => CellResult::ok(v.value.clone()),
             Cell::Agent(a) => {
-                // Agent evaluation: compute fitness from capabilities
+                // Agent evaluation: the mean of its capability scores
                 let score: f64 =
                     a.capabilities.values().sum::<f64>() / a.capabilities.len().max(1) as f64;
-                CellResult::ok(CellValue::Number(score))
+                if score.is_finite() {
+                    CellResult::ok(CellValue::Number(score))
+                } else {
+                    CellResult::err("capability score is not finite")
+                }
             }
-            Cell::Training(mut t) => {
-                let val = t.step();
-                CellResult::ok(val)
-            }
-            Cell::Simulation(mut s) => {
-                let val = s.step();
-                CellResult::ok(val)
-            }
-            Cell::A2A(a) => CellResult::ok(a.last_value),
-            Cell::Midi(mut m) => {
-                // MIDI cells sonify their first dependency
-                let dep_val = ctx
-                    .dependencies
-                    .values()
-                    .next()
-                    .cloned()
-                    .unwrap_or(CellValue::Number(0.0));
-                m.sonify(&dep_val);
+            Cell::Training(t) => CellResult::ok(t.step()),
+            Cell::Simulation(s) => CellResult::ok(s.step()),
+            Cell::A2A(a) => CellResult::ok(a.last_value.clone()),
+            Cell::Midi(m) => {
+                // MIDI cells sonify their first input, in (row, column) order
+                if let Some((_, value)) = inputs.first() {
+                    m.sonify(value);
+                }
                 CellResult::ok(CellValue::Text(format!("MIDI ch{}", m.channel)))
             }
-            Cell::Formula(mut f) => {
-                let input_values: Vec<CellValue> = f
-                    .inputs
-                    .iter()
-                    .filter_map(|id| ctx.dependencies.get(id).cloned())
-                    .collect();
-                let result = f.evaluate(&input_values);
-                CellResult::ok(result)
+            Cell::Formula(f) => {
+                let mut values = Vec::with_capacity(f.inputs.len());
+                for id in &f.inputs {
+                    match ctx.dependencies.get(id) {
+                        Some(v) => values.push(v.clone()),
+                        None => {
+                            let value = CellValue::Error(format!("missing input {id}"));
+                            f.cached = value.clone();
+                            f.state = CellState::Error;
+                            return CellResult {
+                                value,
+                                ..CellResult::err("")
+                            };
+                        }
+                    }
+                }
+                CellResult::ok(f.evaluate(&values))
             }
         }
     }
@@ -232,7 +230,7 @@ mod tests {
         grid.insert(CellId::new(0, 0), Cell::Value(ValueCell::from(1)));
         let mut engine = Engine::new(grid);
         engine.tick().unwrap();
-        assert!(engine.health() > 0.0);
+        assert!(engine.health().is_none());
     }
 
     #[test]

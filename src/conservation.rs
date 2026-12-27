@@ -8,6 +8,9 @@ use crate::cell::AgentCell;
 use crate::cell::{Cell, CellId};
 use crate::grid::Grid;
 
+/// Most health readings kept.
+pub const MAX_HISTORY: usize = 10_000;
+
 /// Grid-wide conservation monitor.
 #[derive(Debug, Clone)]
 pub struct ConservationMonitor {
@@ -28,8 +31,8 @@ impl ConservationMonitor {
         }
     }
 
-    /// Compute fleet-wide conservation health (0.0–1.0).
-    pub fn health(&self, grid: &Grid) -> f64 {
+    /// Fleet-wide conservation health (0.0 to 1.0); `None` with no agents.
+    pub fn health(&self, grid: &Grid) -> Option<f64> {
         let mut total_gamma = 0.0;
         let mut total_eta = 0.0;
         let mut agent_count = 0;
@@ -42,19 +45,29 @@ impl ConservationMonitor {
             }
         }
 
-        if agent_count == 0 || self.total_budget < 1e-12 {
-            return 1.0; // No agents = trivially healthy
+        if agent_count == 0 {
+            return None;
         }
 
         let error = (total_gamma + total_eta - self.total_budget).abs();
-        1.0 - (error / self.total_budget).min(1.0)
+        if !error.is_finite() || self.total_budget.is_nan() || self.total_budget < 0.0 {
+            return Some(0.0);
+        }
+        if error == 0.0 {
+            return Some(1.0);
+        }
+        Some(1.0 - (error / self.total_budget).min(1.0))
     }
 
     /// Record a health reading for a given tick.
-    pub fn record(&mut self, tick: u64, grid: &Grid) -> f64 {
-        let h = self.health(grid);
+    pub fn record(&mut self, tick: u64, grid: &Grid) -> Option<f64> {
+        let h = self.health(grid)?;
+        // Only the latest readings are kept.
+        if self.history.len() >= MAX_HISTORY {
+            self.history.remove(0);
+        }
         self.history.push((tick, h));
-        h
+        Some(h)
     }
 
     /// Number of agents violating their individual budgets.
@@ -93,7 +106,7 @@ impl ConservationMonitor {
 
     /// Whether the entire grid is conserving.
     pub fn is_healthy(&self, grid: &Grid) -> bool {
-        self.health(grid) > 0.9 && self.violations(grid).is_empty()
+        self.health(grid).is_some_and(|h| h > 0.9) && self.violations(grid).is_empty()
     }
 
     /// Trend: is health improving or degrading over recent ticks?
@@ -142,14 +155,14 @@ mod tests {
     fn test_healthy_grid() {
         let grid = make_grid_with_agents(&[(0.3, 0.2, 0.5), (0.4, 0.1, 0.5)]);
         let mon = ConservationMonitor::new(1.0, 0.01);
-        assert!(mon.health(&grid) > 0.5);
+        assert!(mon.health(&grid).unwrap() > 0.5);
     }
 
     #[test]
     fn test_empty_grid_healthy() {
         let grid = Grid::new();
         let mon = ConservationMonitor::new(1.0, 0.01);
-        assert_eq!(mon.health(&grid), 1.0);
+        assert_eq!(mon.health(&grid), None);
     }
 
     #[test]
@@ -162,7 +175,7 @@ mod tests {
 
     #[test]
     fn test_record_and_trend() {
-        let mut grid = make_grid_with_agents(&[(0.3, 0.2, 0.5)]);
+        let grid = make_grid_with_agents(&[(0.3, 0.2, 0.5)]);
         let mut mon = ConservationMonitor::new(0.5, 0.01);
         mon.record(0, &grid);
         assert_eq!(mon.history.len(), 1);

@@ -111,7 +111,7 @@ fn main() {
     let monitor = ConservationMonitor::new(2.0, 0.01);
     let health = monitor.health(&grid2);
     let violations = monitor.violations(&grid2);
-    println!("   Grid health: {:.1}%", health * 100.0);
+    println!("   Grid health: {:.1}%", health.unwrap_or(0.0) * 100.0);
     println!("   Violations: {} cells", violations.len());
     println!("   Total γ: {:.2}", monitor.total_gamma(&grid2));
     println!("   Total η: {:.2}", monitor.total_eta(&grid2));

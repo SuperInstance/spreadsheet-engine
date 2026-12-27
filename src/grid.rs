@@ -13,10 +13,13 @@ use crate::cell::{Cell, CellId};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Grid {
     /// Sparse cell storage.
+    #[serde(with = "pairs")]
     cells: HashMap<CellId, Cell>,
     /// Dependency edges: cell → cells it depends on.
+    #[serde(with = "pairs")]
     dependencies: HashMap<CellId, HashSet<CellId>>,
     /// Reverse edges: cell → cells that depend on it (for propagation).
+    #[serde(with = "pairs")]
     dependents: HashMap<CellId, HashSet<CellId>>,
     /// Grid-wide conservation budget (γ + η ≤ budget for all agent cells).
     pub total_budget: f64,
@@ -99,49 +102,52 @@ impl Grid {
             .unwrap_or_default()
     }
 
-    /// Topological sort of all cells respecting dependencies.
-    /// Returns `None` if a cycle is detected.
-    pub fn eval_order(&self) -> Option<Vec<CellId>> {
-        let mut in_degree: HashMap<CellId, usize> = self.cells.keys().map(|id| (*id, 0)).collect();
+    /// The cells `id` reads: declared dependencies and formula inputs, sorted.
+    pub fn inputs_of(&self, id: &CellId) -> Vec<CellId> {
+        let mut inputs = self.dependencies_for(id);
+        if let Some(Cell::Formula(f)) = self.cells.get(id) {
+            inputs.extend(f.inputs.iter().copied());
+        }
+        let mut inputs: Vec<CellId> = inputs.into_iter().collect();
+        inputs.sort_by_key(|c| (c.row, c.col));
+        inputs
+    }
 
-        for (cell_id, deps) in &self.dependencies {
-            for dep in deps {
-                // cell_id depends on dep → dep must come before cell_id
-                *in_degree.entry(*dep).or_insert(0) += 0; // ensure exists
-                if let Some(deg) = in_degree.get_mut(cell_id) {
-                    *deg += 1;
+    /// Topological sort of the cells, inputs first. `None` if there is a
+    /// cycle. An input with no cell behind it does not count.
+    pub fn eval_order(&self) -> Option<Vec<CellId>> {
+        let mut waiting: HashMap<CellId, usize> = HashMap::new();
+        let mut readers: HashMap<CellId, Vec<CellId>> = HashMap::new();
+        for &id in self.cells.keys() {
+            let mut count = 0;
+            for input in self.inputs_of(&id) {
+                if self.cells.contains_key(&input) {
+                    readers.entry(input).or_default().push(id);
+                    count += 1;
                 }
             }
+            waiting.insert(id, count);
         }
-
-        // Kahn's algorithm
-        let mut queue: VecDeque<CellId> = in_degree
+        let mut ready: Vec<CellId> = waiting
             .iter()
-            .filter(|(_, &deg)| deg == 0)
+            .filter(|(_, &n)| n == 0)
             .map(|(&id, _)| id)
             .collect();
-
+        ready.sort_by_key(|c| (c.row, c.col));
+        let mut queue: VecDeque<CellId> = ready.into();
         let mut result = Vec::new();
         while let Some(id) = queue.pop_front() {
             result.push(id);
-            // id is done → decrement in-degree of cells that depend on id
-            if let Some(deps) = self.dependents.get(&id) {
-                for &dep in deps {
-                    if let Some(deg) = in_degree.get_mut(&dep) {
-                        *deg -= 1;
-                        if *deg == 0 {
-                            queue.push_back(dep);
-                        }
+            for &reader in readers.get(&id).into_iter().flatten() {
+                if let Some(n) = waiting.get_mut(&reader) {
+                    *n -= 1;
+                    if *n == 0 {
+                        queue.push_back(reader);
                     }
                 }
             }
         }
-
-        if result.len() == self.cells.len() {
-            Some(result)
-        } else {
-            None // cycle
-        }
+        (result.len() == self.cells.len()).then_some(result)
     }
 
     /// Number of cells in the grid.
@@ -197,6 +203,35 @@ impl Grid {
 impl Default for Grid {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Maps keyed by `CellId` are written as lists of pairs: JSON keys must be
+/// strings.
+mod pairs {
+    use super::CellId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::HashMap;
+
+    pub fn serialize<S: Serializer, V: Serialize>(
+        map: &HashMap<CellId, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut list: Vec<(&CellId, &V)> = map.iter().collect();
+        list.sort_by_key(|(c, _)| (c.row, c.col));
+        list.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+        d: D,
+    ) -> Result<HashMap<CellId, V>, D::Error> {
+        let list = Vec::<(CellId, V)>::deserialize(d)?;
+        let n = list.len();
+        let map: HashMap<CellId, V> = list.into_iter().collect();
+        if map.len() != n {
+            return Err(serde::de::Error::custom("repeated cell id"));
+        }
+        Ok(map)
     }
 }
 

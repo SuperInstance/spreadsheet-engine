@@ -32,7 +32,7 @@ impl CellId {
             col_name.insert(0, (b'A' + (c % 26) as u8) as char);
             c = if c < 26 { break } else { c / 26 - 1 };
         }
-        format!("{}{}", col_name, self.row + 1)
+        format!("{}{}", col_name, u64::from(self.row) + 1)
     }
 }
 
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn test_cell_value_as_f64() {
-        assert_eq!(CellValue::Number(3.14).as_f64(), Some(3.14));
+        assert_eq!(CellValue::Number(3.25).as_f64(), Some(3.25));
         assert_eq!(CellValue::Bool(true).as_f64(), Some(1.0));
         assert_eq!(CellValue::Text("x".into()).as_f64(), None);
     }
