@@ -1,20 +1,25 @@
 [package]
-rust-version = "1.70"
-readme = "README.md"
 name = "spreadsheet-engine"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2021"
 description = "Core engine for living AI spreadsheets — every cell can be an agent, a training job, a simulation, or a MIDI generator"
 license = "MIT"
 repository = "https://github.com/SuperInstance/spreadsheet-engine"
 homepage = "https://crates.io/crates/spreadsheet-engine"
 documentation = "https://docs.rs/spreadsheet-engine"
-keywords = ["spreadsheet", "agents", "a2a", "simulation", "midi"]
-categories = ["science", "simulation"]
+readme = "README.md"
+keywords = [
+    "spreadsheet",
+    "ai-agents",
+    "agent-runtime",
+    "simulation",
+    "llm",
+]
+categories = [
+    "artificial-intelligence",
+    "simulation",
+]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 thiserror = "1"
-uuid = { version = "1", features = ["v4"] }
-fastrand = "2"
