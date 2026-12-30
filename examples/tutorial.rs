@@ -3,9 +3,9 @@
 //! Run with: cargo run --example tutorial
 
 use spreadsheet_engine::{
-    Grid, Engine, Cell,
-    cell::{CellId, ValueCell, AgentCell},
+    cell::{AgentCell, CellId, ValueCell},
     formula::{FormulaCell, FormulaOp},
+    Cell, Engine, Grid,
 };
 
 fn main() {
