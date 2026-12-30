@@ -1,8 +1,23 @@
 //! Cell types and evaluation model for the living spreadsheet.
 //!
-//! Every cell implements the [`CellEval`] trait for async evaluation within
-//! the engine's tick loop. Cells can depend on other cells, forming a directed
-//! acyclic evaluation graph.
+//! Cells are evaluated synchronously, one tick at a time, by the engine's
+//! tick loop. Cells can depend on other cells, forming a directed acyclic
+//! evaluation graph. There is no async runtime and no `CellEval` trait: the
+//! engine dispatches on the [`Cell`] enum directly.
+//!
+//! # Example
+//!
+//! ```
+//! use spreadsheet_engine::{Cell, CellId, CellState, CellValue, ValueCell};
+//!
+//! let id = CellId::new(2, 26);
+//! assert_eq!(id.label(), "AA3");
+//!
+//! let cell = Cell::Value(ValueCell::text("hello"));
+//! assert_eq!(cell.type_name(), "Value");
+//! assert_eq!(cell.state(), CellState::Ready);
+//! assert_eq!(CellValue::from(true).as_f64(), Some(1.0));
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,18 +28,32 @@ use serde::{Deserialize, Serialize};
 // ── Cell Address ─────────────────────────────────────────────────────
 
 /// Row/column address of a cell in the grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Ordering is row-major (`row` then `col`), which makes grid iteration and
+/// topological ordering deterministic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CellId {
     pub row: u32,
     pub col: u32,
 }
 
 impl CellId {
+    /// Create a cell address from zero-based `row` and `col` indices.
     pub fn new(row: u32, col: u32) -> Self {
         Self { row, col }
     }
 
     /// Excel-style label: A1, B2, AA7, etc.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spreadsheet_engine::CellId;
+    ///
+    /// assert_eq!(CellId::new(0, 0).label(), "A1");
+    /// assert_eq!(CellId::new(9, 25).label(), "Z10");
+    /// assert_eq!(CellId::new(0, 26).label(), "AA1");
+    /// ```
     pub fn label(&self) -> String {
         let mut col_name = String::new();
         let mut c = self.col;
@@ -61,6 +90,19 @@ pub enum CellValue {
 }
 
 impl CellValue {
+    /// Numeric view of this value: numbers pass through and booleans map to
+    /// `0.0`/`1.0`. Text, ternary, vectors, empty and error values return
+    /// `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spreadsheet_engine::CellValue;
+    ///
+    /// assert_eq!(CellValue::Number(2.5).as_f64(), Some(2.5));
+    /// assert_eq!(CellValue::Bool(false).as_f64(), Some(0.0));
+    /// assert_eq!(CellValue::Ternary(1).as_f64(), None);
+    /// ```
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             CellValue::Number(n) => Some(*n),
@@ -69,33 +111,45 @@ impl CellValue {
         }
     }
 
+    /// Whether this value is [`CellValue::Empty`].
     pub fn is_empty(&self) -> bool {
         matches!(self, CellValue::Empty)
     }
 
+    /// Whether this value is [`CellValue::Error`].
     pub fn is_error(&self) -> bool {
         matches!(self, CellValue::Error(_))
     }
 }
 
 impl From<i64> for CellValue {
-    fn from(n: i64) -> Self { CellValue::Number(n as f64) }
+    fn from(n: i64) -> Self {
+        CellValue::Number(n as f64)
+    }
 }
 
 impl From<f64> for CellValue {
-    fn from(n: f64) -> Self { CellValue::Number(n) }
+    fn from(n: f64) -> Self {
+        CellValue::Number(n)
+    }
 }
 
 impl From<bool> for CellValue {
-    fn from(b: bool) -> Self { CellValue::Bool(b) }
+    fn from(b: bool) -> Self {
+        CellValue::Bool(b)
+    }
 }
 
 impl From<String> for CellValue {
-    fn from(s: String) -> Self { CellValue::Text(s) }
+    fn from(s: String) -> Self {
+        CellValue::Text(s)
+    }
 }
 
 impl From<&str> for CellValue {
-    fn from(s: &str) -> Self { CellValue::Text(s.into()) }
+    fn from(s: &str) -> Self {
+        CellValue::Text(s.into())
+    }
 }
 
 impl fmt::Display for CellValue {
@@ -105,7 +159,14 @@ impl fmt::Display for CellValue {
             CellValue::Text(s) => write!(f, "{}", s),
             CellValue::Bool(b) => write!(f, "{}", b),
             CellValue::Ternary(t) => write!(f, "{:+}", t),
-            CellValue::Vector(v) => write!(f, "[{}]", v.iter().map(|x| format!("{:.2}", x)).collect::<Vec<_>>().join(",")),
+            CellValue::Vector(v) => write!(
+                f,
+                "[{}]",
+                v.iter()
+                    .map(|x| format!("{:.2}", x))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
             CellValue::Empty => write!(f, "∅"),
             CellValue::Error(e) => write!(f, "ERR: {}", e),
         }
@@ -125,14 +186,25 @@ pub struct CellResult {
 }
 
 impl CellResult {
+    /// A successful result (conservation flag set to `true`).
     pub fn ok(value: CellValue) -> Self {
-        Self { value, eval_time: Duration::ZERO, conservation_ok: true }
+        Self {
+            value,
+            eval_time: Duration::ZERO,
+            conservation_ok: true,
+        }
     }
 
+    /// An error result wrapping `msg` in [`CellValue::Error`].
     pub fn err(msg: impl Into<String>) -> Self {
-        Self { value: CellValue::Error(msg.into()), eval_time: Duration::ZERO, conservation_ok: false }
+        Self {
+            value: CellValue::Error(msg.into()),
+            eval_time: Duration::ZERO,
+            conservation_ok: false,
+        }
     }
 
+    /// Attach a measured evaluation duration.
     pub fn with_time(mut self, d: Duration) -> Self {
         self.eval_time = d;
         self
@@ -180,25 +252,40 @@ pub struct ValueCell {
 }
 
 impl ValueCell {
+    /// Wrap any value convertible into a [`CellValue`].
     pub fn from(v: impl Into<CellValue>) -> Self {
         Self { value: v.into() }
     }
 
+    /// A numeric value cell.
     pub fn number(n: f64) -> Self {
-        Self { value: CellValue::Number(n) }
+        Self {
+            value: CellValue::Number(n),
+        }
     }
 
+    /// A text value cell.
     pub fn text(s: impl Into<String>) -> Self {
-        Self { value: CellValue::Text(s.into()) }
+        Self {
+            value: CellValue::Text(s.into()),
+        }
     }
 }
 
 impl From<i64> for ValueCell {
-    fn from(n: i64) -> Self { Self { value: CellValue::Number(n as f64) } }
+    fn from(n: i64) -> Self {
+        Self {
+            value: CellValue::Number(n as f64),
+        }
+    }
 }
 
 impl From<f64> for ValueCell {
-    fn from(n: f64) -> Self { Self { value: CellValue::Number(n) } }
+    fn from(n: f64) -> Self {
+        Self {
+            value: CellValue::Number(n),
+        }
+    }
 }
 
 /// An AI agent cell with capabilities.
@@ -217,6 +304,22 @@ pub struct AgentCell {
 }
 
 impl AgentCell {
+    /// Create an idle agent with zero compute (`gamma`) and memory (`eta`).
+    ///
+    /// The agent only satisfies its budget once `gamma + eta` is within
+    /// tolerance of `budget`; see [`AgentCell::is_healthy`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spreadsheet_engine::AgentCell;
+    ///
+    /// let mut agent = AgentCell::new("planner", 1.0).with_capability("plan", 0.8);
+    /// assert!(!agent.is_healthy(0.01));
+    /// agent.gamma = 0.6;
+    /// agent.eta = 0.4;
+    /// assert!(agent.is_healthy(0.01));
+    /// ```
     pub fn new(id: impl Into<String>, budget: f64) -> Self {
         Self {
             agent_id: id.into(),
@@ -228,17 +331,21 @@ impl AgentCell {
         }
     }
 
+    /// Add or replace a capability score (confidence is not clamped).
     pub fn with_capability(mut self, name: &str, confidence: f64) -> Self {
         self.capabilities.insert(name.into(), confidence);
         self
     }
 
     /// Conservation error: |γ + η - budget|.
+    ///
+    /// Non-finite inputs (for example `NaN`) yield a non-finite error, which
+    /// is never considered healthy.
     pub fn conservation_error(&self) -> f64 {
         (self.gamma + self.eta - self.budget).abs()
     }
 
-    /// Is this agent within its budget?
+    /// Is this agent within its budget? NaN never is.
     pub fn is_healthy(&self, tolerance: f64) -> bool {
         self.conservation_error() <= tolerance
     }
@@ -319,7 +426,7 @@ mod tests {
 
     #[test]
     fn test_cell_value_as_f64() {
-        assert_eq!(CellValue::Number(3.14).as_f64(), Some(3.14));
+        assert_eq!(CellValue::Number(3.5).as_f64(), Some(3.5));
         assert_eq!(CellValue::Bool(true).as_f64(), Some(1.0));
         assert_eq!(CellValue::Text("x".into()).as_f64(), None);
     }
