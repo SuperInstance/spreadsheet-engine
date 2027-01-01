@@ -2,16 +2,16 @@
 name = "spreadsheet-engine"
 version = "0.2.2"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.71"
 description = "A spreadsheet grid with formula, MIDI, message and placeholder agent, training and simulation cells"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/SuperInstance/spreadsheet-engine"
 homepage = "https://crates.io/crates/spreadsheet-engine"
 documentation = "https://docs.rs/spreadsheet-engine"
 readme = "README.md"
 keywords = ["spreadsheet", "agents", "a2a", "simulation", "midi"]
 categories = ["science", "simulation"]
-exclude = ["AGENT.md", "AGENTS.md", "CLAUDE.md", "memory/", "target/"]
+exclude = ["AGENT.md", "AGENTS.md", "CLAUDE.md", "memory/", "target/", "target"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
