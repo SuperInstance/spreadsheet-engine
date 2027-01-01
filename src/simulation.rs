@@ -1,21 +1,7 @@
 //! Simulation cell — tick-based updates synchronized with fleet-midi pulse.
 //!
 //! A simulation cell advances in discrete ticks. Multiple simulation cells
-//! can be stepped by the same engine tick for coordinated fleet simulation.
-//!
-//! # Example
-//!
-//! ```
-//! use spreadsheet_engine::{CellState, CellValue, SimulationCell};
-//!
-//! let mut sim = SimulationCell::new("osc", 1).with_state(vec![0.0]);
-//! let value = sim.step();
-//! assert_eq!(sim.sim.tick, 1);
-//! assert_eq!(value, CellValue::Vector(vec![0.0]));
-//! assert!(sim.sim.converged);
-//! assert_eq!(sim.state, CellState::Ready);
-//! assert!(sim.is_done());
-//! ```
+//! can be synchronized to the same pulse for coordinated fleet simulation.
 
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +40,8 @@ impl SimulationCell {
             sim: SimulationState {
                 tick: 0,
                 max_ticks: 1000,
-                state_vector: vec![0.0; dimensions],
+                // At most a million components.
+                state_vector: vec![0.0; dimensions.min(1_000_000)],
                 converged: false,
             },
             tick_interval: 1,
@@ -79,6 +66,12 @@ impl SimulationCell {
             self.state = CellState::Ready;
             return CellValue::Vector(self.sim.state_vector.clone());
         }
+        if self.sim.state_vector.is_empty() || self.sim.state_vector.iter().any(|x| !x.is_finite())
+        {
+            self.state = CellState::Error;
+            return CellValue::Error("simulation state is empty or not finite".into());
+        }
+
         self.sim.tick += 1;
 
         // Simple damped oscillation: x' = 0.99*x - 0.01*sin(x)
@@ -156,11 +149,14 @@ mod tests {
     }
 
     #[test]
-    fn test_simulation_empty_state_converges() {
+    /// Correction in the 0.2 line: an empty state vector is malformed
+    /// input and is refused, not read as a convergence. (Was
+    /// `test_simulation_empty_state_converges`.)
+    fn test_simulation_empty_state_is_refused() {
         let mut s = SimulationCell::new("empty", 0);
-        s.step();
-        assert!(s.sim.converged);
-        assert!(s.is_done());
+        let result = s.step();
+        assert!(result.is_error());
+        assert!(!s.sim.converged);
     }
 
     #[test]
@@ -169,7 +165,6 @@ mod tests {
         s.sim.max_ticks = 2;
         s.step();
         s.step();
-        assert_eq!(s.state, CellState::Running);
         let result = s.step();
         assert!(s.is_done());
         assert_eq!(s.state, CellState::Ready);

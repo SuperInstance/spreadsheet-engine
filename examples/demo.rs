@@ -183,7 +183,7 @@ fn main() {
             fmt_value(engine.value(&j1)),
             k1.label(),
             fmt_value(engine.value(&k1)),
-            engine.health(),
+            engine.health().unwrap_or(f64::NAN),
             engine.conservation.violations(&engine.grid).len(),
             training_epoch,
             training_done,
@@ -234,7 +234,7 @@ fn main() {
     assert_eq!(engine.value(&i1), Some(&CellValue::Text("MIDI ch2".into())));
 
     // Conservation assertions.
-    assert_eq!(engine.health(), 1.0);
+    assert_eq!(engine.health(), Some(1.0));
     assert!(engine.conservation.violations(&engine.grid).is_empty());
     assert_eq!(engine.conservation.history.len(), TICKS as usize);
     assert!((engine.conservation.total_gamma(&engine.grid) - 0.9).abs() < 1e-12);
@@ -248,7 +248,7 @@ fn main() {
 
     out.line(format!(
         "conservation health={:.4} healthy={} violations={} total_gamma={:.4} total_eta={:.4} history_len={} trend={:?}",
-        engine.health(),
+        engine.health().unwrap_or(f64::NAN),
         engine.conservation.is_healthy(&engine.grid),
         engine.conservation.violations(&engine.grid).len(),
         engine.conservation.total_gamma(&engine.grid),

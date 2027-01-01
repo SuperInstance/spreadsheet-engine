@@ -37,10 +37,13 @@ use crate::cell::{Cell, CellId};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Grid {
     /// Sparse cell storage.
+    #[serde(with = "pairs")]
     cells: HashMap<CellId, Cell>,
     /// Dependency edges: cell → cells it depends on.
+    #[serde(with = "pairs")]
     dependencies: HashMap<CellId, HashSet<CellId>>,
     /// Reverse edges: cell → cells that depend on it (for propagation).
+    #[serde(with = "pairs")]
     dependents: HashMap<CellId, HashSet<CellId>>,
     /// Grid-wide conservation budget (γ + η ≤ budget for all agent cells).
     pub total_budget: f64,
@@ -137,58 +140,46 @@ impl Grid {
 
     /// Get cells that depend on the given cell, in deterministic order.
     pub fn dependents_of(&self, id: &CellId) -> Vec<CellId> {
-        let mut out: Vec<CellId> = self
-            .dependents
+        self.dependents
             .get(id)
             .map(|s| s.iter().copied().collect())
-            .unwrap_or_default();
-        out.sort();
-        out
+            .unwrap_or_default()
     }
 
-    /// Topological sort of all cells respecting dependencies.
-    ///
-    /// Dependencies on cells that are not in the grid are ignored (a missing
-    /// reference is not a cycle). Independent cells are emitted in ascending
-    /// [`CellId`] order, so the result is deterministic.
-    ///
-    /// Returns `None` if a cycle is detected among present cells.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use spreadsheet_engine::{Cell, CellId, Grid, ValueCell};
-    ///
-    /// let mut grid = Grid::new();
-    /// let a = CellId::new(0, 0);
-    /// let b = CellId::new(1, 0);
-    /// grid.insert(a, Cell::Value(ValueCell::from(1)));
-    /// grid.insert(b, Cell::Value(ValueCell::from(2)));
-    /// grid.add_dependency(a, b);
-    /// grid.add_dependency(b, a);
-    /// assert!(grid.eval_order().is_none());
-    /// assert!(grid.would_create_cycle(a, b));
-    /// ```
-    pub fn eval_order(&self) -> Option<Vec<CellId>> {
-        let mut in_degree: HashMap<CellId, usize> = self.cells.keys().map(|id| (*id, 0)).collect();
+    /// The cells `id` reads: declared dependencies and formula inputs, sorted.
+    pub fn inputs_of(&self, id: &CellId) -> Vec<CellId> {
+        let mut inputs = self.dependencies_for(id);
+        if let Some(Cell::Formula(f)) = self.cells.get(id) {
+            inputs.extend(f.inputs.iter().copied());
+        }
+        let mut inputs: Vec<CellId> = inputs.into_iter().collect();
+        inputs.sort_by_key(|c| (c.row, c.col));
+        inputs
+    }
 
-        for (cell_id, deps) in &self.dependencies {
-            if !self.cells.contains_key(cell_id) {
-                continue;
-            }
-            for dep in deps {
-                // cell_id depends on dep → dep must come before cell_id.
-                // Ignore edges to cells that are not present in the grid.
-                if !self.cells.contains_key(dep) {
-                    continue;
+    /// Topological sort of the cells, inputs first. `None` if there is a
+    /// cycle. An input with no cell behind it does not count.
+    ///
+    /// The order is canonical: of the cells that are ready, the smallest
+    /// address is always taken next, so the result is deterministic.
+    pub fn eval_order(&self) -> Option<Vec<CellId>> {
+        // In-degree and reverse edges, taken from every cell's inputs
+        // (its declared dependencies and, for a formula, its inputs). An
+        // input with no cell behind it does not count.
+        let mut in_degree: HashMap<CellId, usize> = HashMap::new();
+        let mut readers: HashMap<CellId, Vec<CellId>> = HashMap::new();
+        for &id in self.cells.keys() {
+            let mut count = 0;
+            for input in self.inputs_of(&id) {
+                if self.cells.contains_key(&input) {
+                    readers.entry(input).or_default().push(id);
+                    count += 1;
                 }
-                if let Some(deg) = in_degree.get_mut(cell_id) {
-                    *deg += 1;
-                }
             }
+            in_degree.insert(id, count);
         }
 
-        // Kahn's algorithm with a sorted ready set for deterministic output.
+        // Kahn's algorithm with a sorted ready set for a deterministic order.
         let mut ready: BTreeSet<CellId> = in_degree
             .iter()
             .filter(|(_, &deg)| deg == 0)
@@ -198,29 +189,22 @@ impl Grid {
         let mut result = Vec::with_capacity(self.cells.len());
         while let Some(id) = ready.pop_first() {
             result.push(id);
-            if let Some(dependents) = self.dependents.get(&id) {
-                let mut newly_ready = Vec::new();
-                for &dependent in dependents {
-                    if let Some(deg) = in_degree.get_mut(&dependent) {
-                        if *deg > 0 {
-                            *deg -= 1;
-                            if *deg == 0 {
-                                newly_ready.push(dependent);
-                            }
+            let mut newly_ready = Vec::new();
+            for &reader in readers.get(&id).into_iter().flatten() {
+                if let Some(deg) = in_degree.get_mut(&reader) {
+                    if *deg > 0 {
+                        *deg -= 1;
+                        if *deg == 0 {
+                            newly_ready.push(reader);
                         }
                     }
                 }
-                for dependent in newly_ready {
-                    ready.insert(dependent);
-                }
+            }
+            for dependent in newly_ready {
+                ready.insert(dependent);
             }
         }
-
-        if result.len() == self.cells.len() {
-            Some(result)
-        } else {
-            None // cycle
-        }
+        (result.len() == self.cells.len()).then_some(result)
     }
 
     /// Number of cells in the grid.
@@ -262,11 +246,7 @@ impl Grid {
                 return true;
             }
             if visited.insert(current) {
-                if let Some(deps) = self.dependencies.get(&current) {
-                    for dep in deps {
-                        stack.push(*dep);
-                    }
-                }
+                stack.extend(self.inputs_of(&current));
             }
         }
         false
@@ -276,6 +256,35 @@ impl Grid {
 impl Default for Grid {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Maps keyed by `CellId` are written as lists of pairs: JSON keys must be
+/// strings.
+mod pairs {
+    use super::CellId;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::HashMap;
+
+    pub fn serialize<S: Serializer, V: Serialize>(
+        map: &HashMap<CellId, V>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut list: Vec<(&CellId, &V)> = map.iter().collect();
+        list.sort_by_key(|(c, _)| (c.row, c.col));
+        list.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, V: Deserialize<'de>>(
+        d: D,
+    ) -> Result<HashMap<CellId, V>, D::Error> {
+        let list = Vec::<(CellId, V)>::deserialize(d)?;
+        let n = list.len();
+        let map: HashMap<CellId, V> = list.into_iter().collect();
+        if map.len() != n {
+            return Err(serde::de::Error::custom("repeated cell id"));
+        }
+        Ok(map)
     }
 }
 

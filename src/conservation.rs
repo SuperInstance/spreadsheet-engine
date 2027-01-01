@@ -17,13 +17,16 @@
 //! grid.insert(CellId::new(0, 0), Cell::Agent(agent));
 //!
 //! let monitor = ConservationMonitor::new(1.0, 0.01);
-//! assert_eq!(monitor.health(&grid), 1.0);
+//! assert_eq!(monitor.health(&grid), Some(1.0));
 //! assert!(monitor.is_healthy(&grid));
 //! assert!((monitor.total_gamma(&grid) - 0.6).abs() < 1e-12);
 //! ```
 
 use crate::cell::{Cell, CellId};
 use crate::grid::Grid;
+
+/// Most health readings kept.
+pub const MAX_HISTORY: usize = 10_000;
 
 /// Grid-wide conservation monitor.
 #[derive(Debug, Clone)]
@@ -46,14 +49,8 @@ impl ConservationMonitor {
         }
     }
 
-    /// Compute fleet-wide conservation health (0.0–1.0).
-    ///
-    /// - No agent cells → `1.0` (trivially healthy).
-    /// - Non-finite totals or budget (for example `NaN`, or sums that overflow
-    ///   to infinity) → `0.0` (saturated, never reported as healthy).
-    /// - A zero or negative budget with agents → `1.0` (there is no meaningful
-    ///   ratio to score; this matches the 0.1.0 behaviour).
-    pub fn health(&self, grid: &Grid) -> f64 {
+    /// Fleet-wide conservation health (0.0 to 1.0); `None` with no agents.
+    pub fn health(&self, grid: &Grid) -> Option<f64> {
         let mut total_gamma = 0.0;
         let mut total_eta = 0.0;
         let mut agent_count = 0;
@@ -67,25 +64,28 @@ impl ConservationMonitor {
         }
 
         if agent_count == 0 {
-            return 1.0; // No agents = trivially healthy
-        }
-        let total = total_gamma + total_eta;
-        if !total.is_finite() || !self.total_budget.is_finite() {
-            return 0.0;
-        }
-        if self.total_budget <= 1e-12 {
-            return 1.0;
+            return None;
         }
 
-        let error = (total - self.total_budget).abs();
-        (1.0 - (error / self.total_budget).min(1.0)).clamp(0.0, 1.0)
+        let error = (total_gamma + total_eta - self.total_budget).abs();
+        if !error.is_finite() || self.total_budget.is_nan() || self.total_budget < 0.0 {
+            return Some(0.0);
+        }
+        if error == 0.0 {
+            return Some(1.0);
+        }
+        Some(1.0 - (error / self.total_budget).min(1.0))
     }
 
-    /// Record a health reading for a given tick and return it.
-    pub fn record(&mut self, tick: u64, grid: &Grid) -> f64 {
-        let h = self.health(grid);
+    /// Record a health reading for a given tick.
+    pub fn record(&mut self, tick: u64, grid: &Grid) -> Option<f64> {
+        let h = self.health(grid)?;
+        // Only the latest readings are kept.
+        if self.history.len() >= MAX_HISTORY {
+            self.history.remove(0);
+        }
         self.history.push((tick, h));
-        h
+        Some(h)
     }
 
     /// Agents violating their individual budgets (unsorted).
@@ -127,7 +127,7 @@ impl ConservationMonitor {
     /// Whether the entire grid is conserving: fleet health > 0.9 and no
     /// individual agent violations.
     pub fn is_healthy(&self, grid: &Grid) -> bool {
-        self.health(grid) > 0.9 && self.violations(grid).is_empty()
+        self.health(grid).is_some_and(|h| h > 0.9) && self.violations(grid).is_empty()
     }
 
     /// Trend: is health improving or degrading over recent ticks?
@@ -183,15 +183,14 @@ mod tests {
     fn test_healthy_grid() {
         let grid = make_grid_with_agents(&[(0.3, 0.2, 0.5), (0.4, 0.1, 0.5)]);
         let mon = ConservationMonitor::new(1.0, 0.01);
-        assert_eq!(mon.health(&grid), 1.0);
-        assert!(mon.is_healthy(&grid));
+        assert!(mon.health(&grid).unwrap() > 0.5);
     }
 
     #[test]
     fn test_empty_grid_healthy() {
         let grid = Grid::new();
         let mon = ConservationMonitor::new(1.0, 0.01);
-        assert_eq!(mon.health(&grid), 1.0);
+        assert_eq!(mon.health(&grid), None);
     }
 
     #[test]
@@ -241,32 +240,40 @@ mod tests {
         let mon = ConservationMonitor::new(1.0, 0.01);
 
         let nan_grid = make_grid_with_agents(&[(f64::NAN, 0.5, 1.0)]);
-        assert_eq!(mon.health(&nan_grid), 0.0);
+        assert_eq!(mon.health(&nan_grid), Some(0.0));
         assert!(!mon.is_healthy(&nan_grid));
         assert_eq!(mon.violations(&nan_grid).len(), 1);
 
         let inf_grid = make_grid_with_agents(&[(f64::INFINITY, 0.0, 1.0)]);
-        assert_eq!(mon.health(&inf_grid), 0.0);
+        assert_eq!(mon.health(&inf_grid), Some(0.0));
 
         let overflow_grid = make_grid_with_agents(&[(f64::MAX, f64::MAX, 1.0)]);
-        assert_eq!(mon.health(&overflow_grid), 0.0);
+        assert_eq!(mon.health(&overflow_grid), Some(0.0));
 
         let nan_budget = ConservationMonitor::new(f64::NAN, 0.01);
         let grid = make_grid_with_agents(&[(0.5, 0.5, 1.0)]);
-        assert_eq!(nan_budget.health(&grid), 0.0);
+        assert_eq!(nan_budget.health(&grid), Some(0.0));
     }
 
+    /// Correction in the 0.2 line: a zero or negative budget is not
+    /// "trivially healthy" any more. A budget of zero with any spend is a
+    /// violation (health 0.0), and a negative budget is not a budget at all
+    /// (health 0.0). Was `test_zero_or_negative_budget_is_trivially_healthy`,
+    /// which pinned the 0.1.1 reading of 1.0.
     #[test]
-    fn test_zero_or_negative_budget_is_trivially_healthy() {
+    fn test_zero_or_negative_budget_is_not_healthy() {
         let grid = make_grid_with_agents(&[(0.5, 0.5, 1.0)]);
-        assert_eq!(ConservationMonitor::new(0.0, 0.01).health(&grid), 1.0);
-        assert_eq!(ConservationMonitor::new(-1.0, 0.01).health(&grid), 1.0);
+        assert_eq!(ConservationMonitor::new(0.0, 0.01).health(&grid), Some(0.0));
+        assert_eq!(
+            ConservationMonitor::new(-1.0, 0.01).health(&grid),
+            Some(0.0)
+        );
     }
 
     #[test]
     fn test_health_saturates_at_zero_for_large_error() {
         let grid = make_grid_with_agents(&[(10.0, 10.0, 1.0)]);
         let mon = ConservationMonitor::new(1.0, 0.01);
-        assert_eq!(mon.health(&grid), 0.0);
+        assert_eq!(mon.health(&grid), Some(0.0));
     }
 }

@@ -2,6 +2,69 @@
 
 All notable changes to this crate are documented here.
 
+## [0.2.2] - 2026-12-31
+
+The repair branch (PR #1) is merged: the correctness work developed against
+0.2.0 now sits on top of the released 0.2.0/0.2.1 line. The version is
+0.2.2 because 0.2.0 and 0.2.1 are already published on crates.io and this
+release adds behaviour to them.
+
+### Fixed
+
+- **Stateful cells advance.** `Engine::tick()` mutates the cells in place,
+  so training epochs, simulation ticks, MIDI events and formula caches
+  persist across ticks. Before, every tick evaluated a clone and threw it
+  away.
+- **Formula inputs are read.** A formula reads its own `inputs` whether or
+  not they were also declared as dependencies, and `Grid::insert` registers
+  them as dependencies. Before, an input that was not declared was silently
+  skipped.
+- **`would_create_cycle` sees formula inputs.** A cycle check now looks at
+  the formula's own inputs, not only at the declared dependency edges.
+- **A missing reference is not a cycle.** A dependency on a cell that is not
+  in the grid is ignored by the topological sort; the formula that needs it
+  reports `Error("missing input <id>")` instead.
+- **Bad formula input is an error.** A division by zero, an empty input, an
+  error or a NaN among the inputs, an odd number of pairs (PARETO) or
+  triplets (CONSERVE) and a mutation rate outside 0..=1 all yield
+  `CellValue::Error` instead of a number that looks ordinary.
+- **`Evolve` cannot panic.** Its population size and total work are
+  bounded; a population below 2 is refused rather than indexing an empty
+  population.
+- **`Entropy` keeps negative values apart.** The histogram bins by value,
+  so -1 and -2 are two bins, not one.
+- **A grid can be written as JSON.** `Grid` is `serde`-serialisable, with
+  the `CellId` keys written as lists of pairs.
+- **`health` returns `Option`.** `Engine::health` and
+  `ConservationMonitor::health`/`record` return `None` when there are no
+  agents: no agents means no reading, not a healthy fleet. The last 10 000
+  readings are kept.
+
+### Changed
+
+- **A zero or negative conservation budget is not healthy.** 0.2.0 returned
+  `1.0` for a zero or negative budget with agents present; the derivation is
+  now `0.0`, because a budget of zero with any spend is a violation and a
+  negative budget is not a budget.
+- **`Evolve` keeps the deterministic seeded search** of 0.2.0 and gains the
+  bounds above (population of at least 2, work cap, mutation-rate range
+  refused).
+- **`Grid::eval_order()` keeps the canonical order** of 0.2.0 (of the cells
+  that are ready, the smallest address is taken next) and now takes its edges
+  from each cell's inputs, so a formula whose inputs were edited after
+  insertion is still evaluated in the right order.
+- **`MidiCell::sonify` records `last_event` for a vector chord**, as 0.2.0
+  documented.
+
+### Removed
+
+- `uuid` is no longer a dependency (it was never used in `src/`);
+  `serde_json` is a dev-dependency only, used by the tests.
+
+## [0.2.1] - 2026-12-30
+
+- Metadata only: crates.io keywords, categories and homepage.
+
 ## [0.2.0] - 2026-12-29
 
 Documentation, proof-of-work, dependency cleanup, and correctness fixes.
