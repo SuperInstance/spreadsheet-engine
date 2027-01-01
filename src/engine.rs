@@ -1,18 +1,16 @@
 //! Engine — the evaluation loop that drives the living spreadsheet.
 //!
 //! The engine ticks at a configurable rate, evaluating cells in dependency
-//! order and recording conservation health. It does not route A2A messages
-//! (call [`A2ABus`] yourself) and does not sleep: `tick_rate` is for the caller.
+//! order, routing A2A messages between cells and recording conservation
+//! health. It does not sleep: `tick_rate` is for the caller.
 
-#[cfg(test)]
-use crate::cell::Cell;
-use crate::cell::EvalContext;
 use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::a2a::A2ABus;
-use crate::cell::{CellId, CellValue};
+use crate::cell::{CellId, CellValue, EvalContext};
 use crate::conservation::ConservationMonitor;
+use crate::error::Result;
 use crate::grid::Grid;
 
 /// The core engine driving the living spreadsheet.
@@ -23,9 +21,10 @@ pub struct Engine {
     pub a2a_bus: A2ABus,
     /// Conservation monitor.
     pub conservation: ConservationMonitor,
-    /// Current tick counter.
+    /// Current tick counter (incremented once per successful tick).
     pub tick: u64,
-    /// Tick rate for real-time simulation.
+    /// Tick rate for real-time simulation (configuration metadata only; the
+    /// engine never sleeps or spawns a loop).
     pub tick_rate: Duration,
     /// Cached values from the last tick.
     values: HashMap<CellId, CellValue>,
@@ -33,6 +32,9 @@ pub struct Engine {
 
 impl Engine {
     /// Create a new engine around a grid.
+    ///
+    /// The conservation monitor starts with the grid's `total_budget` and
+    /// `tolerance`.
     pub fn new(grid: Grid) -> Self {
         let budget = grid.total_budget;
         let tolerance = grid.tolerance;
@@ -77,8 +79,12 @@ impl Engine {
                 tick: self.tick,
                 total_budget: self.grid.total_budget,
             };
+            // A2A cells are served from the bus before they are evaluated.
+            let inbox = self.a2a_bus.drain(&id);
             if let Some(cell) = self.grid.get_mut(&id) {
-                let value = engine_internal::evaluate_cell(cell, &ctx, &inputs).value;
+                let value =
+                    engine_internal::evaluate_cell(cell, &ctx, &inputs, &inbox, &mut self.a2a_bus)
+                        .value;
                 self.values.insert(id, value);
             }
         }
@@ -99,8 +105,8 @@ impl Engine {
         &self.values
     }
 
-    /// Run N ticks.
-    pub fn run_ticks(&mut self, n: u64) -> crate::error::Result<()> {
+    /// Run `n` consecutive ticks.
+    pub fn run_ticks(&mut self, n: u64) -> Result<()> {
         for _ in 0..n {
             self.tick()?;
         }
@@ -120,12 +126,15 @@ impl Engine {
 
 // Internal module to keep evaluate_cell private
 mod engine_internal {
+    use crate::a2a::{A2ABus, A2AMessage};
     use crate::cell::*;
 
     pub fn evaluate_cell(
         cell: &mut Cell,
         ctx: &EvalContext,
         inputs: &[(CellId, CellValue)],
+        inbox: &[A2AMessage],
+        bus: &mut A2ABus,
     ) -> CellResult {
         match cell {
             Cell::Value(v) => CellResult::ok(v.value.clone()),
@@ -141,7 +150,13 @@ mod engine_internal {
             }
             Cell::Training(t) => CellResult::ok(t.step()),
             Cell::Simulation(s) => CellResult::ok(s.step()),
-            Cell::A2A(a) => CellResult::ok(a.last_value.clone()),
+            Cell::A2A(a) => {
+                // An A2A cell answers the messages that were queued for it.
+                for response in a.process_messages(inbox) {
+                    bus.send(response);
+                }
+                CellResult::ok(a.last_value.clone())
+            }
             Cell::Midi(m) => {
                 // MIDI cells sonify their first input, in (row, column) order
                 if let Some((_, value)) = inputs.first() {
@@ -174,7 +189,13 @@ mod engine_internal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::ValueCell;
+    use crate::a2a::{A2ACell, A2AMessage, A2AMessageKind};
+    use crate::cell::{Cell, ValueCell};
+    use crate::error::Error;
+    use crate::formula::{FormulaCell, FormulaOp};
+    use crate::midi::MidiCell;
+    use crate::simulation::SimulationCell;
+    use crate::training::TrainingCell;
 
     #[test]
     fn test_engine_single_tick() {
@@ -247,14 +268,51 @@ mod tests {
     }
 
     #[test]
+    fn test_engine_training_advances_across_ticks() {
+        let id = CellId::new(0, 0);
+        let mut grid = Grid::new();
+        grid.insert(id, Cell::Training(TrainingCell::new("model-x", 5)));
+        let mut engine = Engine::new(grid);
+        engine.run_ticks(3).unwrap();
+        match engine.grid.get(&id) {
+            Some(Cell::Training(t)) => {
+                assert_eq!(t.training.current_epoch, 3);
+                assert!(t.progress() > 0.5);
+            }
+            other => panic!("expected training cell, got {:?}", other),
+        }
+        let expected_loss = 1.0 / 3.0_f64.sqrt();
+        assert!(
+            matches!(engine.value(&id), Some(CellValue::Number(n)) if (*n - expected_loss).abs() < 1e-12)
+        );
+    }
+
+    #[test]
     fn test_engine_simulation_cell() {
         let mut grid = Grid::new();
-        let mut sim = crate::simulation::SimulationCell::new("test-sim", 2);
+        let mut sim = SimulationCell::new("test-sim", 2);
         sim = sim.with_state(vec![1.0, -0.5]);
         grid.insert(CellId::new(0, 0), Cell::Simulation(sim));
         let mut engine = Engine::new(grid);
         engine.run_ticks(5).unwrap();
         assert!(engine.tick >= 5);
+    }
+
+    #[test]
+    fn test_engine_simulation_advances_across_ticks() {
+        let id = CellId::new(0, 0);
+        let mut grid = Grid::new();
+        grid.insert(
+            id,
+            Cell::Simulation(SimulationCell::new("sim", 1).with_state(vec![1.0])),
+        );
+        let mut engine = Engine::new(grid);
+        engine.run_ticks(4).unwrap();
+        match engine.grid.get(&id) {
+            Some(Cell::Simulation(s)) => assert_eq!(s.sim.tick, 4),
+            other => panic!("expected simulation cell, got {:?}", other),
+        }
+        assert!(matches!(engine.value(&id), Some(CellValue::Vector(v)) if v.len() == 1));
     }
 
     #[test]
@@ -278,5 +336,137 @@ mod tests {
             "Expected 7.0, got {:?}",
             val
         );
+    }
+
+    #[test]
+    fn test_engine_a2a_tick_routes_messages() {
+        let mut grid = Grid::new();
+        let server = CellId::new(0, 0);
+        let client = CellId::new(0, 1);
+        let mut server_cell = A2ACell::new("server", vec!["echo".into()]);
+        server_cell.last_value = CellValue::Number(42.0);
+        grid.insert(server, Cell::A2A(server_cell));
+        grid.insert(
+            client,
+            Cell::A2A(A2ACell::new("client", vec!["ask".into()])),
+        );
+
+        let mut engine = Engine::new(grid);
+        engine.a2a_bus.send(A2AMessage {
+            from: client,
+            to: server,
+            kind: A2AMessageKind::Query,
+            payload: CellValue::Empty,
+            tick: 0,
+        });
+        engine.tick().unwrap();
+        assert_eq!(engine.value(&client), Some(&CellValue::Number(42.0)));
+        assert_eq!(engine.a2a_bus.total_sent(), 2);
+        assert_eq!(engine.a2a_bus.total_queued(), 0);
+    }
+
+    #[test]
+    fn test_engine_cycle_errors_and_keeps_tick() {
+        let mut grid = Grid::new();
+        let a = CellId::new(0, 0);
+        let b = CellId::new(0, 1);
+        grid.insert(a, Cell::Value(ValueCell::from(1)));
+        grid.insert(b, Cell::Value(ValueCell::from(2)));
+        grid.add_dependency(a, b);
+        grid.add_dependency(b, a);
+        let mut engine = Engine::new(grid);
+        let err = engine.tick().unwrap_err();
+        assert!(matches!(err, Error::CycleDetected(_)));
+        assert_eq!(engine.tick, 0);
+        assert!(engine.run_ticks(2).is_err());
+        assert_eq!(engine.tick, 0);
+    }
+
+    #[test]
+    fn test_engine_formula_inputs_without_manual_dependencies() {
+        let mut grid = Grid::new();
+        let a = CellId::new(0, 0);
+        let b = CellId::new(0, 1);
+        let c = CellId::new(0, 2);
+        grid.insert(a, Cell::Value(ValueCell::from(10)));
+        grid.insert(b, Cell::Value(ValueCell::from(20)));
+        grid.insert(
+            c,
+            Cell::Formula(FormulaCell::new(FormulaOp::Sum, vec![a, b])),
+        );
+        let mut engine = Engine::new(grid);
+        engine.tick().unwrap();
+        assert_eq!(engine.value(&c), Some(&CellValue::Number(30.0)));
+        // Formula cache is written back into the cell.
+        match engine.grid.get(&c) {
+            Some(Cell::Formula(f)) => assert_eq!(f.cached, CellValue::Number(30.0)),
+            other => panic!("expected formula cell, got {:?}", other),
+        }
+    }
+
+    #[test]
+    /// Correction in the 0.2 line: a missing reference is still not a
+    /// cycle, but the formula that needs it now reports the missing input
+    /// as an error value instead of quietly reading it as empty. (Was
+    /// `test_engine_formula_missing_ref_is_empty_not_cycle`.)
+    fn test_engine_formula_missing_ref_is_an_error_not_a_cycle() {
+        let mut grid = Grid::new();
+        let a = CellId::new(0, 0);
+        let formula = CellId::new(0, 1);
+        let missing = CellId::new(9, 9);
+        grid.insert(a, Cell::Value(ValueCell::from(5)));
+        grid.insert(
+            formula,
+            Cell::Formula(FormulaCell::new(FormulaOp::Sum, vec![a, missing])),
+        );
+        let mut engine = Engine::new(grid);
+        // The tick succeeds: a missing reference is not a cycle.
+        engine.tick().unwrap();
+        assert!(matches!(engine.value(&formula), Some(CellValue::Error(_))));
+
+        // AVERAGE over only a missing reference yields a formula error value.
+        let mut grid2 = Grid::new();
+        let avg = CellId::new(0, 0);
+        grid2.insert(
+            avg,
+            Cell::Formula(FormulaCell::new(FormulaOp::Average, vec![missing])),
+        );
+        let mut engine2 = Engine::new(grid2);
+        engine2.tick().unwrap();
+        assert!(matches!(engine2.value(&avg), Some(CellValue::Error(_))));
+    }
+
+    #[test]
+    fn test_engine_midi_uses_lowest_dependency_id() {
+        let mut grid = Grid::new();
+        let a = CellId::new(0, 0);
+        let b = CellId::new(0, 1);
+        let midi = CellId::new(0, 2);
+        grid.insert(a, Cell::Value(ValueCell::from(12)));
+        grid.insert(b, Cell::Value(ValueCell::from(0)));
+        grid.insert(midi, Cell::Midi(MidiCell::new("m", 0, 60)));
+        // Add the higher ID first to ensure order of insertion does not matter.
+        grid.add_dependency(midi, b);
+        grid.add_dependency(midi, a);
+        let mut engine = Engine::new(grid);
+        engine.tick().unwrap();
+        match engine.grid.get(&midi) {
+            Some(Cell::Midi(m)) => assert_eq!(m.last_event, Some([0x90, 72, 100])),
+            other => panic!("expected midi cell, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_engine_remove_cell_clears_cached_value() {
+        let mut grid = Grid::new();
+        let a = CellId::new(0, 0);
+        grid.insert(a, Cell::Value(ValueCell::from(1)));
+        let mut engine = Engine::new(grid);
+        engine.tick().unwrap();
+        assert!(engine.value(&a).is_some());
+        engine.grid.remove(&a);
+        engine.tick().unwrap();
+        assert!(engine.value(&a).is_none());
+        assert_eq!(engine.cell_count(), 0);
     }
 }

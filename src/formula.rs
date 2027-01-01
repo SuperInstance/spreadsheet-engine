@@ -3,11 +3,30 @@
 //! The living spreadsheet supports not just `SUM` and `AVERAGE` but also
 //! evolutionary formulas from the SuperInstance ecosystem:
 //!
-//! - `EVOLVE` — genetic optimization over cell values
-//! - `SPECIES` — cluster cells by similarity
-//! - `PARETO` — find Pareto-optimal cells
-//! - `ENTROPY` — measure diversity of a range
-//! - `CONSERVE` — track conservation law across cells
+//! - `EVOLVE` — deterministic seeded mutation/selection over cell values
+//! - `SPECIES` — count occupied 1-D bins (range partition, not k-means)
+//! - `PARETO` — count non-dominated pairs
+//! - `ENTROPY` — measure binned diversity of a range
+//! - `CONSERVE` — track conservation law across (gamma, eta, budget) triplets
+//!
+//! Formulas take already-resolved input values; there is no string formula
+//! parser and no A1 range syntax. Unknown or missing dependencies arrive as
+//! [`CellValue::Empty`] and are skipped by numeric reductions.
+//!
+//! # Examples
+//!
+//! ```
+//! use spreadsheet_engine::{CellValue, FormulaCell, FormulaOp};
+//!
+//! let mut sum = FormulaCell::new(FormulaOp::Sum, vec![]);
+//! assert_eq!(
+//!     sum.evaluate(&[CellValue::Number(1.0), CellValue::Empty, CellValue::Number(2.0)]),
+//!     CellValue::Number(3.0)
+//! );
+//!
+//! let mut div = FormulaCell::new(FormulaOp::Div, vec![]);
+//! assert!(div.evaluate(&[CellValue::Number(1.0), CellValue::Number(0.0)]).is_error());
+//! ```
 
 use std::collections::HashMap;
 
@@ -20,24 +39,27 @@ use crate::cell::{CellId, CellState, CellValue};
 /// Operations a formula cell can perform.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FormulaOp {
-    /// Arithmetic: ADD, SUB, MUL, DIV.
+    /// Add numeric inputs left to right.
     Add,
+    /// Subtract numeric inputs left to right.
     Sub,
+    /// Multiply numeric inputs left to right.
     Mul,
+    /// Divide numeric inputs left to right; a zero divisor yields an error.
     Div,
-    /// Sum a range of cells.
+    /// Sum numeric inputs; an empty range sums to `0.0`.
     Sum,
-    /// Average of a range.
+    /// Average numeric inputs; an empty range yields an error.
     Average,
-    /// Count non-empty cells.
+    /// Count non-empty inputs of any type.
     Count,
-    /// Maximum value in range.
+    /// Maximum numeric input; an empty range yields an error.
     Max,
-    /// Minimum value in range.
+    /// Minimum numeric input; an empty range yields an error.
     Min,
-    /// No-op (identity).
+    /// No-op (identity): first input, or [`CellValue::Empty`].
     Identity,
-    /// Genetic optimization: mutate cell values, select fittest, repeat.
+    /// Heuristic evolutionary search: mutate, keep the fittest half, repeat.
     /// Params: generations, population_size, mutation_rate.
     Evolve {
         generations: u32,
@@ -45,14 +67,12 @@ pub enum FormulaOp {
         mutation_rate: f64,
     },
     /// Cluster cells by similarity (k-means over ternary vectors).
-    Species {
-        k: usize,
-    },
+    Species { k: usize },
     /// Find Pareto-optimal cells (multi-objective).
     Pareto,
-    /// Shannon entropy of a range (diversity measure).
+    /// Shannon entropy of a binned histogram of the numeric inputs.
     Entropy,
-    /// Track conservation: verify γ + η = budget across cells.
+    /// Health of `(gamma, eta, budget)` triplets, 1.0 when nothing to check.
     Conserve,
 }
 
@@ -84,7 +104,7 @@ impl std::fmt::Display for FormulaOp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormulaCell {
     pub operation: FormulaOp,
-    /// Input cell IDs this formula reads from.
+    /// Input cell IDs this formula reads from (in order).
     pub inputs: Vec<CellId>,
     /// Cached result from last evaluation.
     pub cached: CellValue,
@@ -92,6 +112,7 @@ pub struct FormulaCell {
 }
 
 impl FormulaCell {
+    /// Create an unevaluated formula cell.
     pub fn new(op: FormulaOp, inputs: Vec<CellId>) -> Self {
         Self {
             operation: op,
@@ -102,6 +123,26 @@ impl FormulaCell {
     }
 
     /// Evaluate this formula given the resolved input values.
+    ///
+    /// `state` becomes [`CellState::Error`] when the result is a
+    /// [`CellValue::Error`], otherwise [`CellState::Ready`]; `cached` always
+    /// holds the latest result.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spreadsheet_engine::{CellState, CellValue, FormulaCell, FormulaOp};
+    ///
+    /// let mut f = FormulaCell::new(FormulaOp::Average, vec![]);
+    /// assert_eq!(
+    ///     f.evaluate(&[CellValue::Number(2.0), CellValue::Number(4.0)]),
+    ///     CellValue::Number(3.0)
+    /// );
+    /// assert_eq!(f.state, CellState::Ready);
+    ///
+    /// assert!(f.evaluate(&[]).is_error());
+    /// assert_eq!(f.state, CellState::Error);
+    /// ```
     pub fn evaluate(&mut self, values: &[CellValue]) -> CellValue {
         // An error or a non-finite number among the inputs is never skipped.
         let bad = values.iter().find_map(|v| match v {
@@ -118,16 +159,10 @@ impl FormulaCell {
             FormulaOp::Add => arithmetic(values, |a, b| a + b),
             FormulaOp::Sub => arithmetic(values, |a, b| a - b),
             FormulaOp::Mul => arithmetic(values, |a, b| a * b),
-            FormulaOp::Div => arithmetic(
-                values,
-                |a, b| {
-                    if b.abs() < 1e-12 {
-                        f64::NAN
-                    } else {
-                        a / b
-                    }
-                },
-            ),
+            // A zero divisor is refused with a message that says so, rather
+            // than producing a NaN that the finite-result guard below would
+            // turn into a generic error.
+            FormulaOp::Div => divide(values),
             FormulaOp::Sum => {
                 let sum: f64 = values.iter().filter_map(|v| v.as_f64()).sum();
                 CellValue::Number(sum)
@@ -143,14 +178,11 @@ impl FormulaCell {
             FormulaOp::Count => {
                 CellValue::Number(values.iter().filter(|v| !v.is_empty()).count() as f64)
             }
+            // An empty or non-numeric range is an error, not an infinity.
             FormulaOp::Max => {
-                let nums: Vec<f64> = values.iter().filter_map(|v| v.as_f64()).collect();
-                CellValue::Number(nums.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+                numeric_extreme(values, f64::NEG_INFINITY, f64::max, "MAX: no numbers")
             }
-            FormulaOp::Min => {
-                let nums: Vec<f64> = values.iter().filter_map(|v| v.as_f64()).collect();
-                CellValue::Number(nums.iter().copied().fold(f64::INFINITY, f64::min))
-            }
+            FormulaOp::Min => numeric_extreme(values, f64::INFINITY, f64::min, "MIN: no numbers"),
             FormulaOp::Identity => values.first().cloned().unwrap_or(CellValue::Empty),
             FormulaOp::Entropy => compute_entropy(values),
             FormulaOp::Pareto => compute_pareto(values),
@@ -176,7 +208,7 @@ impl FormulaCell {
     }
 }
 
-// ── Arithmetic helper ────────────────────────────────────────────────
+// ── Arithmetic helpers ───────────────────────────────────────────────
 
 fn arithmetic(values: &[CellValue], op: impl Fn(f64, f64) -> f64) -> CellValue {
     let nums: Vec<f64> = values.iter().filter_map(|v| v.as_f64()).collect();
@@ -185,6 +217,34 @@ fn arithmetic(values: &[CellValue], op: impl Fn(f64, f64) -> f64) -> CellValue {
     }
     let result = nums[1..].iter().fold(nums[0], |acc, &v| op(acc, v));
     CellValue::Number(result)
+}
+
+fn divide(values: &[CellValue]) -> CellValue {
+    let nums: Vec<f64> = values.iter().filter_map(|v| v.as_f64()).collect();
+    if nums.len() < 2 {
+        return CellValue::Error("Need at least 2 values".into());
+    }
+    let mut acc = nums[0];
+    for &v in &nums[1..] {
+        if v.abs() < 1e-12 {
+            return CellValue::Error("DIV: division by zero".into());
+        }
+        acc /= v;
+    }
+    CellValue::Number(acc)
+}
+
+fn numeric_extreme(
+    values: &[CellValue],
+    init: f64,
+    op: impl Fn(f64, f64) -> f64,
+    empty_msg: &str,
+) -> CellValue {
+    let nums: Vec<f64> = values.iter().filter_map(|v| v.as_f64()).collect();
+    if nums.is_empty() {
+        return CellValue::Error(empty_msg.into());
+    }
+    CellValue::Number(nums.iter().copied().fold(init, op))
 }
 
 // ── Entropy ──────────────────────────────────────────────────────────
@@ -247,6 +307,63 @@ const MAX_INPUTS: usize = 10_000;
 /// Most gene evaluations (generations x population x inputs) of one EVOLVE.
 const MAX_EVOLVE_WORK: u64 = 10_000_000;
 
+fn fitness(individual: &[f64]) -> f64 {
+    individual.iter().map(|x| x.abs()).sum()
+}
+
+/// Deterministic SplitMix64 generator; no time or OS entropy involved.
+struct SeededRng {
+    state: u64,
+}
+
+impl SeededRng {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `[0, 1)` with 53 bits of precision.
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn index(&mut self, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        (self.next_u64() % len as u64) as usize
+    }
+}
+
+fn seed_from_inputs(nums: &[f64], generations: u32, pop_size: usize, mutation_rate: f64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &v in nums {
+        hash = (hash ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash = (hash ^ generations as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    hash = (hash ^ pop_size as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    let rate_bits = if mutation_rate.is_nan() {
+        u64::MAX
+    } else {
+        mutation_rate.to_bits()
+    };
+    (hash ^ rate_bits).wrapping_mul(0x0000_0100_0000_01B3)
+}
+
+/// Simple genetic search: random mutations, keep fittest, repeat.
+/// Fitness = sum of absolute values (maximize total energy).
+///
+/// The search is deterministic: the seed is derived from the inputs, so the
+/// same cell always evolves the same way. An empty input, a population below
+/// 2, a mutation rate outside 0..=1, or a run larger than
+/// [`MAX_EVOLVE_WORK`] gene evaluations is refused rather than run.
 fn simulate_evolve(
     values: &[CellValue],
     generations: u32,
@@ -266,23 +383,37 @@ fn simulate_evolve(
     if !(0.0..=1.0).contains(&mutation_rate) {
         return error("EVOLVE: mutation rate must be between 0 and 1");
     }
-    let step = || (fastrand::f64() - 0.5) * 2.0;
-    let fitness = |a: &[f64]| a.iter().map(|x| x.abs()).sum::<f64>();
-    let by_fitness = |a: &Vec<f64>, b: &Vec<f64>| fitness(b).total_cmp(&fitness(a));
+    let mut rng = SeededRng::new(seed_from_inputs(
+        &nums,
+        generations,
+        pop_size,
+        mutation_rate,
+    ));
     let mut population: Vec<Vec<f64>> = (0..pop_size)
-        .map(|_| nums.iter().map(|&v| v + step()).collect())
+        .map(|_| {
+            nums.iter()
+                .map(|&v| v + (rng.next_f64() - 0.5) * 2.0)
+                .collect()
+        })
         .collect();
+
+    let survivors = (pop_size / 2).max(1);
     for _ in 0..generations {
         // The fitter half survives and breeds mutated copies.
-        population.sort_by(by_fitness);
-        population.truncate(pop_size / 2);
-        let parents = population.len();
+        population.sort_by(|a, b| {
+            fitness(b)
+                .partial_cmp(&fitness(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        population.truncate(survivors);
+        let parents = population.clone();
         while population.len() < pop_size {
-            let child = population[fastrand::usize(..parents)]
+            let parent = &parents[rng.index(parents.len())];
+            let child: Vec<f64> = parent
                 .iter()
                 .map(|&v| {
-                    if fastrand::f64() < mutation_rate {
-                        v + step()
+                    if rng.next_f64() < mutation_rate {
+                        v + (rng.next_f64() - 0.5) * 2.0
                     } else {
                         v
                     }
@@ -291,7 +422,12 @@ fn simulate_evolve(
             population.push(child);
         }
     }
-    population.sort_by(by_fitness);
+
+    population.sort_by(|a, b| {
+        fitness(b)
+            .partial_cmp(&fitness(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let best = population.swap_remove(0);
     if best.iter().all(|x| x.is_finite()) {
         CellValue::Vector(best)
@@ -419,6 +555,45 @@ mod tests {
     }
 
     #[test]
+    fn test_formula_empty_ranges() {
+        let mut sum = FormulaCell::new(FormulaOp::Sum, vec![]);
+        assert_eq!(sum.evaluate(&[]), CellValue::Number(0.0));
+
+        let mut count = FormulaCell::new(FormulaOp::Count, vec![]);
+        assert_eq!(count.evaluate(&[]), CellValue::Number(0.0));
+
+        let mut avg = FormulaCell::new(FormulaOp::Average, vec![]);
+        assert_eq!(
+            avg.evaluate(&[]),
+            CellValue::Error("AVERAGE: no numbers".into())
+        );
+
+        let mut max = FormulaCell::new(FormulaOp::Max, vec![]);
+        assert_eq!(
+            max.evaluate(&[CellValue::Empty]),
+            CellValue::Error("MAX: no numbers".into())
+        );
+
+        let mut min = FormulaCell::new(FormulaOp::Min, vec![]);
+        assert_eq!(
+            min.evaluate(&[]),
+            CellValue::Error("MIN: no numbers".into())
+        );
+    }
+
+    #[test]
+    fn test_formula_non_numeric_inputs_are_skipped() {
+        let mut sum = FormulaCell::new(FormulaOp::Sum, vec![]);
+        let result = sum.evaluate(&[
+            CellValue::Number(2.0),
+            CellValue::Text("x".into()),
+            CellValue::Empty,
+            CellValue::Bool(true),
+        ]);
+        assert_eq!(result, CellValue::Number(3.0));
+    }
+
+    #[test]
     fn test_formula_entropy() {
         let mut f = FormulaCell::new(FormulaOp::Entropy, vec![]);
         // All same → entropy = 0
@@ -510,6 +685,67 @@ mod tests {
     }
 
     #[test]
+    fn test_formula_evolve_is_deterministic() {
+        let op = FormulaOp::Evolve {
+            generations: 8,
+            population_size: 12,
+            mutation_rate: 0.25,
+        };
+        let input = [
+            CellValue::Number(1.0),
+            CellValue::Number(-2.0),
+            CellValue::Number(0.5),
+        ];
+        let mut a = FormulaCell::new(op.clone(), vec![]);
+        let mut b = FormulaCell::new(op, vec![]);
+        let ra = a.evaluate(&input);
+        let rb = b.evaluate(&input);
+        assert_eq!(ra, rb);
+        // Same cell evaluated twice also returns the same result.
+        assert_eq!(a.evaluate(&input), ra);
+    }
+
+    #[test]
+    /// Correction in the 0.2 line: a population below 2 and an empty input
+    /// are refused rather than answered. (Was
+    /// `test_formula_evolve_small_populations`, which expected a
+    /// population of 1 to run and an empty input to give an empty vector.)
+    fn test_formula_evolve_small_populations_and_empty_input() {
+        let input = [CellValue::Number(1.0), CellValue::Number(2.0)];
+
+        let mut one = FormulaCell::new(
+            FormulaOp::Evolve {
+                generations: 3,
+                population_size: 1,
+                mutation_rate: 0.5,
+            },
+            vec![],
+        );
+        // A population of 1 cannot breed: it is refused, not a panic.
+        assert!(one.evaluate(&input).is_error());
+
+        let mut zero = FormulaCell::new(
+            FormulaOp::Evolve {
+                generations: 3,
+                population_size: 0,
+                mutation_rate: 0.5,
+            },
+            vec![],
+        );
+        assert!(zero.evaluate(&input).is_error());
+
+        let mut empty = FormulaCell::new(
+            FormulaOp::Evolve {
+                generations: 3,
+                population_size: 4,
+                mutation_rate: 0.5,
+            },
+            vec![],
+        );
+        assert!(empty.evaluate(&[]).is_error());
+    }
+
+    #[test]
     fn test_formula_species() {
         let mut f = FormulaCell::new(FormulaOp::Species { k: 3 }, vec![]);
         let result = f.evaluate(&[
@@ -544,5 +780,153 @@ mod tests {
         f.evaluate(&[CellValue::Number(1.0), CellValue::Number(2.0)]);
         assert_eq!(f.cached, CellValue::Number(3.0));
         assert_eq!(f.state, CellState::Ready);
+    }
+
+    #[test]
+    fn test_formula_error_state() {
+        let mut f = FormulaCell::new(FormulaOp::Max, vec![]);
+        let result = f.evaluate(&[CellValue::Empty]);
+        assert!(result.is_error());
+        assert_eq!(f.state, CellState::Error);
+        assert!(f.cached.is_error());
+    }
+
+    #[test]
+    fn test_formula_identity() {
+        let mut f = FormulaCell::new(FormulaOp::Identity, vec![]);
+        assert_eq!(
+            f.evaluate(&[CellValue::Number(4.0)]),
+            CellValue::Number(4.0)
+        );
+        assert_eq!(f.evaluate(&[]), CellValue::Empty);
+    }
+
+    #[test]
+    fn test_evolve_doctest_equivalent() {
+        let op = FormulaOp::Evolve {
+            generations: 5,
+            population_size: 8,
+            mutation_rate: 0.2,
+        };
+        let mut a = FormulaCell::new(op.clone(), vec![]);
+        let mut b = FormulaCell::new(op, vec![]);
+        let input = [CellValue::Number(1.0), CellValue::Number(2.0)];
+        assert_eq!(a.evaluate(&input), b.evaluate(&input));
+    }
+
+    #[test]
+    /// Correction in the 0.2 line: a partial triplet is malformed input
+    /// and is refused, not silently ignored. (Was
+    /// `test_formula_conserve_short_and_partial_inputs`.)
+    fn test_formula_conserve_rejects_odd_input() {
+        let mut f = FormulaCell::new(FormulaOp::Conserve, vec![]);
+        assert!(f
+            .evaluate(&[CellValue::Number(1.0), CellValue::Number(2.0)])
+            .is_error());
+        assert!(f
+            .evaluate(&[
+                CellValue::Number(0.5),
+                CellValue::Number(0.5),
+                CellValue::Number(1.0),
+                CellValue::Number(99.0),
+            ])
+            .is_error());
+        // A whole triplet is scored: gamma + eta == budget => health 1.0.
+        assert_eq!(
+            f.evaluate(&[
+                CellValue::Number(0.5),
+                CellValue::Number(0.5),
+                CellValue::Number(1.0),
+            ]),
+            CellValue::Number(1.0)
+        );
+    }
+
+    #[test]
+    fn test_formula_div_by_zero_in_fold() {
+        let mut f = FormulaCell::new(FormulaOp::Div, vec![]);
+        let result = f.evaluate(&[
+            CellValue::Number(100.0),
+            CellValue::Number(5.0),
+            CellValue::Number(0.0),
+        ]);
+        assert!(result.is_error());
+    }
+
+    #[test]
+    fn test_formula_entropy_negative_values_stay_distinct() {
+        let mut f = FormulaCell::new(FormulaOp::Entropy, vec![]);
+        let diverse = f.evaluate(&[
+            CellValue::Number(-1.0),
+            CellValue::Number(-2.0),
+            CellValue::Number(-3.0),
+        ]);
+        assert!(matches!(diverse, CellValue::Number(h) if h > 0.0));
+
+        let same = f.evaluate(&[CellValue::Number(-1.0), CellValue::Number(-1.0)]);
+        assert_eq!(same, CellValue::Number(0.0));
+    }
+
+    #[test]
+    /// Correction in the 0.2 line: PARETO needs whole pairs; an empty or
+    /// odd-length input is malformed and is refused. (Was
+    /// `test_formula_pareto_edge_cases`.)
+    fn test_formula_pareto_rejects_odd_input() {
+        let mut f = FormulaCell::new(FormulaOp::Pareto, vec![]);
+        assert!(f.evaluate(&[]).is_error());
+        assert!(f.evaluate(&[CellValue::Number(1.0)]).is_error());
+        // A trailing unpaired value is refused too.
+        assert!(f
+            .evaluate(&[
+                CellValue::Number(2.0),
+                CellValue::Number(2.0),
+                CellValue::Number(1.0),
+                CellValue::Number(1.0),
+                CellValue::Number(9.0),
+            ])
+            .is_error());
+        // Two whole pairs, one dominated: one non-dominated point.
+        assert_eq!(
+            f.evaluate(&[
+                CellValue::Number(2.0),
+                CellValue::Number(2.0),
+                CellValue::Number(1.0),
+                CellValue::Number(1.0),
+            ]),
+            CellValue::Number(1.0)
+        );
+        // Duplicate points are both non-dominated.
+        assert_eq!(
+            f.evaluate(&[
+                CellValue::Number(1.0),
+                CellValue::Number(1.0),
+                CellValue::Number(1.0),
+                CellValue::Number(1.0)
+            ]),
+            CellValue::Number(2.0)
+        );
+    }
+
+    #[test]
+    /// Correction in the 0.2 line: SPECIES needs k of at least 1 and a
+    /// non-empty input; both are refused otherwise. (Was
+    /// `test_formula_species_edge_cases`.)
+    fn test_formula_species_rejects_k_zero_and_empty_input() {
+        let mut zero = FormulaCell::new(FormulaOp::Species { k: 0 }, vec![]);
+        assert!(zero.evaluate(&[CellValue::Number(1.0)]).is_error());
+
+        let mut one = FormulaCell::new(FormulaOp::Species { k: 1 }, vec![]);
+        assert_eq!(
+            one.evaluate(&[CellValue::Number(1.0), CellValue::Number(2.0)]),
+            CellValue::Number(1.0)
+        );
+
+        let mut flat = FormulaCell::new(FormulaOp::Species { k: 3 }, vec![]);
+        assert_eq!(
+            flat.evaluate(&[CellValue::Number(5.0), CellValue::Number(5.0)]),
+            CellValue::Number(1.0)
+        );
+
+        assert!(flat.evaluate(&[]).is_error());
     }
 }
